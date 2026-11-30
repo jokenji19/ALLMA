@@ -23,11 +23,14 @@ def normalized(text):
                    if not unicodedata.combining(c)).strip(' \n\t.!?')
 
 
+def attributed_user_event(message, user_id):
+    return (message.role == 'user' and (message.user_id or message.metadata.get('user_id')) == user_id
+            and message.metadata.get('is_valid') is not False)
+
+
 def user_events(memory, user_id):
     from allma_model.memory_system.paged_history import HistorySelection
-    return HistorySelection(memory.messages,lambda m:m.role=='user'
-        and (m.user_id or m.metadata.get('user_id'))==user_id
-        and m.metadata.get('is_valid') is not False)
+    return HistorySelection(memory.messages, lambda message: attributed_user_event(message,user_id))
 
 
 def declared_name(text):
@@ -49,7 +52,9 @@ def grounded_reply(message, memory, user_id, profile=None):
     query = re.sub(r'^(?:allma|alma)[,!.?\s]+', '', query)
     events = user_events(memory, user_id)
     from allma_model.utils.personal_facts import personal_reply
-    personal = personal_reply(message, events, user_id, profile, query=query)
+    projection = getattr(memory, 'personal_facts', None)
+    personal = personal_reply(message, events, user_id, profile, query=query,
+                              project=(lambda: projection(user_id)) if callable(projection) else None)
     if personal is not None:
         return personal
     if re.search(r'\b(?:tuo|tua|tuoi|tue)\b.*\bpreferit[oaie]\b', query) or re.search(r'\b(?:che|quale) colore (?:ti piace|preferisci)\b', query):
@@ -113,7 +118,8 @@ def history_content(message):
 
 def identity_conflict(text):
     # Only self introductions, never global replacements of names in a story.
-    plain = re.sub(r'\s+', ' ', text.replace('**', '').replace('__', '')).strip()
+    text = text.replace('**', '').replace('__', '')
+    plain = re.sub(r'\s+', ' ', text).strip()
     for match in re.finditer(r"(?:^|[.!?]\s+)(?:ciao[,!]\s*)?(?:mi chiamo|il mio nome [èe])\s+[\"'«]?([^\s,.!?;:»\"]+)", plain, re.I):
         if match.group(1).upper() != ORIGIN.name:
             return True
@@ -122,19 +128,26 @@ def identity_conflict(text):
             return True
     # The backend cannot identify itself as the host. Keep descriptions of a
     # component and dialogue explicitly presented as a quotation out of this check.
-    unquoted = re.sub(r'"[^"]*"|«[^»]*»|“[^”]*”|「[^」]*」', ' ', plain)
+    unquoted = re.sub(r'\x60[^\x60]*\x60|"[^"]*"|«[^»]*»|“[^”]*”|「[^」]*」', ' ', text)
     return bool(_BACKEND_AS_IDENTITY.search(unquoted))
 
 
 _BACKEND_AS_IDENTITY = re.compile(
-    r"(?:^|[.!?]\s+)(?:"
+    r"(?:^|[.!?;]\s+|\n)\s*(?:[-*•]\s+)?"
+    r"(?:(?:no|s[iì]|yes|oui|non|nein|ja|sim|não|certo|claro|well|in realtà|en realidad)\s*[,，]\s*)?"
+    r"(?:"
     r"(?:(?:io )?sono|mi chiamo allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?"
-    r"(?:un|il)\s+modello(?: di (?:linguaggio|intelligenza artificiale)| linguistico)\b|"
+    r"(?:un|il)\s+modello(?: di (?:linguaggio|intelligenza artificiale)| linguistico| (?:ia|ai))\b|"
     r"(?:i am|i['’]m|my name is allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?"
-    r"(?:an?|the)\s+(?:large\s+)?(?:language model|llm)\b|"
-    r"(?:soy|me llamo allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?(?:un|el) modelo (?:de lenguaje|lingüístico)\b|"
+    r"(?:an?|the)\s+(?:large\s+)?(?:language model|(?:ai|artificial intelligence) model|llm)\b|"
+    r"(?:soy|me llamo allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?(?:un|el) modelo "
+    r"(?:de (?:lenguaje|inteligencia artificial|ia)|lingüístico)\b|"
     r"(?:je suis|je m['’]appelle allma\s*[,–—])\s+(?:un|le) modèle (?:de langage|linguistique)\b|"
-    r"(?:ich bin\s+(?:ein|das)\s+sprachmodell|sou\s+(?:um|o)\s+modelo\s+(?:de linguagem|linguístico))\b"
+    r"(?:ich bin\s+(?:ein|das)\s+sprachmodell|sou\s+(?:um|o)\s+modelo\s+(?:de linguagem|linguístico))\b|"
+    r"come (?:un )?modello (?:linguistico|di (?:linguaggio|intelligenza artificiale)|ia|ai),"
+    r"\s*(?:io\b|(?:non\s+)?(?:ho|posso|sono|uso|rispondo)\b)|"
+    r"as (?:an?|the) (?:large )?(?:language model|(?:ai|artificial intelligence) model|llm),\s*(?:i|my)\b|"
+    r"como (?:un )?modelo (?:de (?:lenguaje|inteligencia artificial|ia)|lingüístico),\s*(?:yo\b|(?:no\s+)?(?:tengo|puedo|soy)\b)"
     r")", re.I)
 
 

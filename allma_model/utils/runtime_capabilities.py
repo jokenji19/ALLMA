@@ -1,8 +1,8 @@
 """Describe wired capabilities without treating them as personal memories."""
 import re
-from .dialogue_continuity import normalized
+from .dialogue_continuity import normalized, reciprocal_language, wellbeing_question
 from .dialogue_recovery import (
-    clarification_question, unanswered_attempt, opening_recovery,
+    clarification_question, explanation_request, unanswered_attempt, opening_recovery,
 )
 
 
@@ -75,6 +75,101 @@ def capability_reply(message, core, history):
     return text, 'runtime_capabilities', []
 
 
+_WELLBEING_REPLY = {
+    'it': 'Grazie di avermelo chiesto. Sono qui e possiamo continuare a parlare.',
+    'en': 'Thanks for asking. I’m here and we can keep talking.',
+}
+_UNFORMED_PREFERENCE = {
+    'it': 'Su questo non ho ancora una preferenza personale documentata.',
+    'en': 'I haven’t formed a documented preference on this.',
+    'es': 'Aún no tengo registrada una preferencia propia sobre eso.',
+    'fr': 'Je n’ai pas encore de préférence personnelle documentée à ce sujet.',
+    'de': 'Dazu habe ich noch keine eigene dokumentierte Vorliebe.',
+    'pt': 'Ainda não tenho uma preferência pessoal documentada sobre isso.',
+}
+_PHYSICAL_ACTIVITY = re.compile(
+    r'(?:(?:stamattina|stamani|oggi|ieri|poco fa|questa mattina) )?(?:io )?'
+    r'(?:(?P<walk_it>ho fatto (?:un giro a piedi|una (?:breve |lunga )?passeggiata)|'
+    r'sono andat[oa] a (?:passeggiare|camminare)|ho (?:camminato|passeggiato))|'
+    r'(?P<run_it>ho fatto una corsa|sono andat[oa] a correre|ho corso)|'
+    r'(?P<swim_it>sono andat[oa] a nuotare|ho nuotato))\b|'
+    r'(?:(?:this morning|today|yesterday) )?i '
+    r'(?:(?P<walk_en>walked|went for a walk)|(?P<run_en>ran|went for a run)|(?P<swim_en>swam|went swimming))\b|'
+    r'(?:(?:esta mañana|hoy|ayer) )?(?:yo )?'
+    r'(?:(?P<walk_es>(?:sal[ií]|fui) a (?:pasear|caminar)|camin[eé])|'
+    r'(?P<run_es>(?:sal[ií]|fui) a correr|corr[ií])|(?P<swim_es>fui a nadar|nad[eé]))\b', re.I)
+_PHYSICAL_ACTIVITY_DETAIL = re.compile(
+    r'(?:(?:stamattina|stamani|oggi|ieri|poco fa|questa mattina|this morning|today|yesterday|'
+    r'esta mañana|hoy|ayer)'
+    r'|for (?:a while|[\w -]{1,35} (?:seconds?|minutes?|hours?|miles?|feet|km|kilomet(?:er|re)s?))'
+    r'|(?:a|al|alla|alle|in|nel|nella|sul|sulla|per|di|'
+    r'at|by|along|through|around|from|en|por|hasta|durante) [\w’\' -]{1,60})?', re.I)
+_PHYSICAL_ACTIVITY_REPLY = {
+    'it': {'walk': 'Io non posso passeggiare. Ti faccio compagnia da qui.',
+           'run': 'Io non posso andare a correre. Ti faccio compagnia da qui.',
+           'swim': 'Io non posso andare a nuotare. Ti faccio compagnia da qui.'},
+    'en': {'walk': 'I can’t go on walks myself. I can keep you company here.',
+           'run': 'I can’t go running myself. I can keep you company here.',
+           'swim': 'I can’t go swimming myself. I can keep you company here.'},
+    'es': {'walk': 'Yo no puedo salir a pasear. Puedo acompañarte desde aquí.',
+           'run': 'Yo no puedo salir a correr. Puedo acompañarte desde aquí.',
+           'swim': 'Yo no puedo ir a nadar. Puedo acompañarte desde aquí.'},
+}
+
+
+def reported_physical_activity(message):
+    if len(message) > 160:
+        return None
+    statement = message.strip().rstrip('.!')
+    activity = _PHYSICAL_ACTIVITY.match(statement)
+    if not activity:
+        return None
+    detail = statement[activity.end():].strip()
+    if not _PHYSICAL_ACTIVITY_DETAIL.fullmatch(detail) or re.search(r'\b(?:e|and|y)\b', detail, re.I):
+        return None
+    action, language = activity.lastgroup.split('_', 1)
+    return action, language
+
+
+def _reciprocal_reply(message, history, processor, user_id):
+    language = reciprocal_language(message)
+    if language is None or not history:
+        return None
+    from allma_model.core.autobiographical_identity import ORIGIN, history_eligible
+    last = history[-1]
+    if last.role != 'assistant':
+        return None
+    last_eligible = history_eligible(last)
+    if len(history) >= 2:
+        previous = history[-2]
+        if previous.role == 'user' and history_eligible(previous):
+            # The user's own report supplies the subject, even if the model's
+            # response failed validation. A direct check-in can change it.
+            if language in _PHYSICAL_ACTIVITY_REPLY and not (last_eligible and wellbeing_question(last.content)):
+                if activity := reported_physical_activity(previous.content):
+                    return _PHYSICAL_ACTIVITY_REPLY[language][activity[0]], 'runtime_physical_capability', []
+            if not last_eligible:
+                return None
+            from .personal_facts import is_name_exchange, is_preference_statement
+            source = last.metadata.get('source')
+            if source in {
+                    'user_declaration', 'user_profile', 'no_evidence', 'personal_fact_statement_ack',
+                    'personal_fact_clarification', 'personal_fact_revoked',
+                } and is_name_exchange(previous.content):
+                from .identity_dialogue import name_reply
+                return name_reply(language, ORIGIN.name)
+            if source == 'personality_style_control' and language == 'it' and processor is not None and user_id:
+                from allma_model.core.personality_development import describe
+                return (describe(processor.expression_view(user_id), processor.emotion_growth_view(user_id)),
+                        'personality_self_description', [])
+            if (not wellbeing_question(last.content) and source != 'personality_style_control'
+                    and is_preference_statement(previous.content)):
+                return _UNFORMED_PREFERENCE[language], 'no_evidence', []
+    if last_eligible and language in _WELLBEING_REPLY and wellbeing_question(last.content):
+        return _WELLBEING_REPLY[language], 'runtime_self_description', []
+    return None
+
+
 def self_description_reply(message, core, history, user_id=None):
     """Describe the wired system, not a learned biography or subjective feeling."""
     query = normalized(message)
@@ -99,6 +194,8 @@ def self_description_reply(message, core, history, user_id=None):
     if opening:
         source = opening['source'] if pending else 'dialogue_opening'
         return opening['content'], source, opening['evidence']
+    if reply := _reciprocal_reply(message, history, processor, user_id):
+        return reply
     if clarification_question(message):
         last = history[-1] if history else None
         from .identity_dialogue import project_origin_followup
@@ -125,6 +222,16 @@ def self_description_reply(message, core, history, user_id=None):
                     text += ' ' + recovery['content']
                 return (text,
                         'runtime_recovery_explanation', [])
+        if (processor is not None and user_id and (language := explanation_request(message))
+                and last is not None and last.role == 'assistant'
+                and last.metadata.get('source') in {'personality_self_description', 'personality_development_explanation'}
+                and last.metadata.get('is_valid') is not False):
+            from allma_model.core.personality_development import clarify_development, explain_development
+            if (last.metadata.get('source') == 'personality_development_explanation' and len(history) >= 2
+                    and explanation_request(history[-2].content) == language):
+                return clarify_development(language), 'clarification', []
+            return (explain_development(processor.expression_view(user_id), language),
+                    'personality_development_explanation', [])
         if last is not None and last.role == 'assistant' and last.metadata.get('source') == 'runtime_self_description':
             previous_user = next((turn for turn in reversed(history) if turn.role == 'user'), None)
             previous_query = normalized(previous_user.content) if previous_user else ''
@@ -138,10 +245,11 @@ def self_description_reply(message, core, history, user_id=None):
                 text = ('Intendo che posso continuare a leggere i tuoi messaggi e risponderti. '
                         'Non stavo dichiarando uno stato d’animo personale.')
             return text, 'runtime_self_description', []
-    if (query in {'bene tu', 'bene grazie tu', 'sto bene tu'} or
-            re.fullmatch(r'(?:(?:bene|sto bene|tutto bene|grazie)(?: grazie)? )?(?:e )?(?:come stai(?: tu)?|come ti senti|tu come stai|e tu)', query)):
-        return ('Grazie di avermelo chiesto: sono qui e posso continuare la conversazione con te.',
-                'runtime_self_description', [])
+    if (query in {'bene tu', 'bene grazie tu', 'sto bene tu', 'bene e tu', 'sto bene e tu', 'tutto bene e tu',
+                  'bene grazie e tu', 'grazie e tu'}
+            or re.fullmatch(r'(?:(?:bene|sto bene|tutto bene|grazie)(?: grazie)? )?(?:e )?'
+                            r'(?:come stai(?: tu)?|come ti senti|tu come stai)', query)):
+        return _WELLBEING_REPLY['it'], 'runtime_self_description', []
     if query in {'hai emozioni', 'non hai emozioni', 'provi emozioni',
                  'non provi emozioni', 'tu hai emozioni', 'hai delle emozioni',
                  'non sei una macchina hai delle emozioni'}:

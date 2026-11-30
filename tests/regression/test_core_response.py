@@ -75,6 +75,110 @@ def test_host_identity_fast_path_does_not_invoke_decider(core):
     core.decision_runtime.route.assert_not_called()
 
 
+@pytest.mark.parametrize('reaction', ['👍🏽', '؟؟'])
+def test_chat_reaction_reaches_model_with_context_and_without_language_switch(core, reaction):
+    from allma_model.core.autobiographical_identity import POLICY_VERSION
+    from allma_model.utils.chat_signals import CHAT_REGISTER, read_chat_signals
+
+    cid = core.start_conversation('u')
+    memory = core.conversational_memory
+    memory.store_message(cid, 'Ho finito la bozza del racconto.', {}, 'user', 'u')
+    memory.store_message(cid, 'Possiamo rileggerla insieme quando vuoi.',
+                         {'identity_policy': POLICY_VERSION}, 'assistant', 'u')
+    core._llm = Mock()
+    core._llm.generate.return_value = 'Mi riferivo alla bozza del racconto.'
+    core._llm.get_generation_meta.return_value = {'finish_reason': 'stop'}
+    reply = core.process_message('u', cid, reaction)
+    assert reply.is_valid and reply.metadata['turn_review']['purpose'] == 'reaction'
+    prompt = core._llm.generate.call_args.kwargs['prompt']
+    assert read_chat_signals(reaction).interpretation() in prompt
+    assert CHAT_REGISTER in prompt and 'Rispondi solo in italiano' in prompt
+    assert 'Possiamo rileggerla insieme quando vuoi.' in prompt
+    assert memory.messages[-2].content == reaction
+
+
+def test_sentence_contract_accepts_trailing_emoji_without_triggering_a_repair(core):
+    from allma_model.utils.chat_signals import CHAT_REGISTER
+
+    cid = core.start_conversation('u')
+    core._llm = Mock()
+    core._llm.generate.return_value = 'Usa colori diversi. Il sole deve restare alle spalle. 🌈'
+    core._llm.get_generation_meta.return_value = {'finish_reason': 'stop'}
+    reply = core.process_message('u', cid, 'Spiega in due frasi come disegnare un arcobaleno con un’emoji.')
+    assert reply.is_valid and reply.content.endswith('🌈')
+    assert reply.metadata['generation']['observed_sentence_count'] == 2
+    core._llm.generate.assert_called_once()
+    assert CHAT_REGISTER not in core._llm.generate.call_args.kwargs['prompt']
+
+
+def test_multilingual_emoji_contract_holds_and_revises_extra_emoji(core):
+    cid = core.start_conversation('u')
+    core._llm = Mock()
+    core._llm.generate.side_effect = ['¡Felicidades por tu dibujo! 🎨✨', '¡Felicidades por tu dibujo! 🎨']
+    core._llm.get_generation_meta.return_value = {'finish_reason': 'stop'}
+    events = []
+    reply = core.process_message('u', cid, '¿Puedes felicitarme? Una frase y un emoji, por favor.',
+                                 stream_callback=events.append)
+    assert reply.is_valid and reply.content == '¡Felicidades por tu dibujo! 🎨'
+    assert reply.metadata['turn_review']['initial_issues'] == ['format_mismatch']
+    assert reply.metadata['generation']['observed_emoji_count'] == 1
+    assert all('L’utente dice:' in call.kwargs['prompt'] for call in core._llm.generate.call_args_list)
+    assert [event['content'] for event in events if event['type'] == 'answer'] == [reply.content]
+
+
+def test_verified_deduction_recomputes_after_a_bad_answer_without_models(core):
+    from allma_model.core.learning_insights import response_origin
+    from allma_model.utils.output_contract import word_count
+    question = (
+        'Hai tre scatole etichettate Mele, Arance e Mele e Arance. Ogni scatola contiene solo mele, '
+        'solo arance oppure entrambe, e tutte le etichette sono sbagliate. Puoi estrarre un solo '
+        'frutto da una sola scatola. Da quale scatola estrai? Spiega in massimo 120 parole.'
+    )
+    cid = core.start_conversation('u')
+    core._llm = Mock()
+    core.decision_runtime.route = Mock()
+    core.public_references.lookup = Mock()
+    core.conversational_memory.store_message(cid,question,{},'user','u')
+    core.conversational_memory.store_message(cid,'La scatola Mele contiene mele. Arate.',{},'assistant','u')
+    events = []
+    result = core.process_message('u',cid,'Riprova.',stream_callback=events.append)
+    assert result.is_valid and result.metadata['source'] == 'verified_deduction'
+    assert result.metadata['generation']['llm_used'] is False
+    assert response_origin(result.metadata)['label'] == 'Deduzione verificata'
+    assert result.content.startswith('Estrai da «Mele e Arance»')
+    assert 'Arate' not in result.content and word_count(result.content) <= 120
+    assert [e['content'] for e in events if e['type'] == 'answer'] == [result.content]
+    core._llm.generate.assert_not_called()
+    core.decision_runtime.route.assert_not_called()
+    core.public_references.lookup.assert_not_called()
+
+
+@pytest.mark.parametrize('first_answer, finish', [
+    ('Le gocce separano la luce bianca nei colori visibili.', 'stop'),
+    ('Le gocce separano', 'length'),
+])
+def test_word_cap_holds_and_revises_instead_of_streaming_or_cutting(core, first_answer, finish):
+    cid = core.start_conversation('u')
+    core.message_delivery.choose = Mock(return_value=('progressive','test'))
+    core._llm = Mock()
+    events = []
+    def generate(**kwargs):
+        if kwargs.get('callback'):
+            kwargs['callback']('</think>' + first_answer)
+            return first_answer
+        return 'Le gocce scompongono la luce.'
+    core._llm.generate.side_effect = generate
+    core._llm.get_generation_meta.side_effect = lambda request: {
+        'finish_reason': 'stop' if request.endswith(':revision') else finish,
+    }
+    result = core.process_message('u',cid,'Spiega come si forma un arcobaleno. Rispondi in massimo 5 parole.',
+                                  stream_callback=events.append)
+    assert result.is_valid and result.content == 'Le gocce scompongono la luce.'
+    assert result.metadata['generation']['observed_word_count'] == 5
+    assert result.metadata['turn_review']['repair_status'] == 'accepted'
+    assert [event['content'] for event in events if event['type'] == 'answer'] == [result.content]
+
+
 def test_literal_question_navigation_skips_models_and_persists_reference(core):
     conversation=core.start_conversation('u')
     core.decision_runtime.route=Mock(side_effect=AssertionError('No model for literal navigation'))
@@ -224,7 +328,7 @@ def test_dream_toggle_and_manual_trigger_respect_user_and_activity(core):
     core.dream_manager.check_and_start_dream.assert_called_once_with(user_id='u')
 
 
-def test_cancelled_inference_is_not_saved_or_learned(core):
+def test_cancelled_inference_saves_only_resume_state_and_does_not_learn(core):
     from threading import Event
     from allma_model.utils.generation_control import GenerationCancelled
     conversation = core.start_conversation('u')
@@ -239,7 +343,15 @@ def test_cancelled_inference_is_not_saved_or_learned(core):
     with pytest.raises(GenerationCancelled):
         core.process_message('u', conversation, 'Raccontami del mare', cancel_event=event)
     core.incremental_learner.learn_from_interaction.assert_not_called()
-    assert all(message.role == 'user' for message in core.conversational_memory.messages)
+    assistant_rows = [message for message in core.conversational_memory.messages
+                      if message.role == 'assistant']
+    assert len(assistant_rows) == 1
+    checkpoint = assistant_rows[0]
+    assert checkpoint.content == ''
+    assert checkpoint.metadata['generation']['status'] == 'cancelled'
+    assert checkpoint.metadata['is_valid'] is False
+    assert checkpoint.metadata['resume_request'] == 'Raccontami del mare'
+    assert checkpoint.metadata['delivered_tail'] == ''
     assert not core._user_active.is_set()
 
 
@@ -312,6 +424,7 @@ def test_general_answer_streams_before_model_finishes_and_is_not_duplicated(core
     assert ''.join(e['content'] for e in events if e['type'] == 'answer') == result.content
     assert result.metadata['generation']['delivery_mode'] == 'progressive'
     assert result.metadata['generation']['first_answer_ms'] is not None
+    assert 0 <= result.metadata['generation']['first_model_answer_ms'] <= result.metadata['generation']['first_answer_ms']
     assert core.conversational_memory.messages[-1].metadata['generation'] == result.metadata['generation']
 
 
@@ -1257,6 +1370,37 @@ class MemoryProbeEngine:
         return {'finish_reason':'stop'}
 
 
+def test_native_context_limit_is_visible_recoverable_and_keeps_the_original_request(core):
+    from allma_model.core.learning_insights import response_origin
+
+    conversation = core.start_conversation('u')
+    engine = core._llm = MemoryProbeEngine('La riflessione rinvia il suono verso chi ascolta.')
+    engine.generate = Mock(wraps=engine.generate)
+    question = 'Spiega la riflessione del suono. ' + 'Appunto sintetico ripetuto. ' * 1000
+    result = core.process_message('u', conversation, question)
+    assert not result.is_valid
+    assert response_origin(result.metadata, result.is_valid)['reason'] == 'context_limit'
+    engine.generate.assert_not_called()
+    assert [row.content for row in core.conversational_memory.get_conversation_history(conversation)] == [question, '']
+    recovered = core.process_message('u', conversation, 'Cos’è la riflessione del suono?')
+    assert recovered.is_valid
+    engine.generate.assert_called_once()
+
+
+@pytest.mark.parametrize('first,expected', [
+    ('Explain in English how bees find flowers.', 'italiano'),
+    ('Da ora in poi rispondi in inglese. Spiega come si forma la rugiada.', 'inglese'),
+])
+def test_language_request_applies_to_one_turn_unless_the_user_sets_a_preference(core, first, expected):
+    conversation = core.start_conversation('u')
+    engine = core._llm = MemoryProbeEngine('A short answer about the subject.')
+    core.process_message('u', conversation, first)
+    assert 'Rispondi solo in inglese.' in engine.messages[0]['content']
+    engine.answer = 'Buon viaggio e buona giornata!'
+    core.process_message('u', conversation, 'Scrivi un breve saluto italiano per una compagna di studi.')
+    assert f'Rispondi solo in {expected}.' in engine.messages[0]['content']
+
+
 def test_operational_memory_cycle_is_real_and_results_enter_native_prompt(core):
     conversation=core.start_conversation('u')
     core.decision_runtime.route=Mock(return_value={'status':'selected','choice':'memory'})
@@ -1773,6 +1917,34 @@ def test_personality_self_description_uses_earned_state_not_default_trait_scores
     assert not core.coalescence_processor.expression_view('other')['preferences']
 
 
+def test_personality_description_names_the_learned_style_and_explains_the_followup(core):
+    core._llm = Mock()
+    cid = core.start_conversation('u')
+    processor = core.coalescence_processor
+    for index, subject in enumerate(('suono', 'pioggia', 'vento')):
+        processor.observe_interaction('u', f'test-style-{index}', f'Rispondi brevemente. Spiega il {subject}.')
+    core.process_message('u', cid, 'Preferisco un tono informale.')
+    result = core.process_message('u', cid, 'Che personalità hai?')
+    assert result.metadata['source'] == 'personality_self_description'
+    assert 'tono informale' in result.content and 'risposte brevi' in result.content
+    before = processor.expression_view('u')
+    result = core.process_message('u', cid, 'In che senso?')
+    assert result.metadata['source'] == 'personality_development_explanation'
+    assert 'richieste ricorrenti' in result.content and 'precedenza' in result.content
+    result = core.process_message('u', cid, 'What do you mean?')
+    assert result.metadata['source'] == 'personality_development_explanation'
+    assert 'take priority' in result.content
+    result = core.process_message('u', cid, 'What do you mean?')
+    assert result.metadata['source'] == 'clarification'
+    assert 'recognize a preference' in result.content and result.content.endswith('?')
+    assert processor.expression_view('u') == before
+    other = core.start_conversation('other')
+    result = core.process_message('other', other, 'Che personalità hai?')
+    assert 'non è ancora consolidato' in result.content
+    assert 'tono informale' not in result.content and 'risposte brevi' not in result.content
+    core._llm.generate.assert_not_called()
+
+
 def test_personality_revocation_removes_stale_instructions_from_history_and_retrieval(core,monkeypatch):
     cid=core.start_conversation('u');core._llm=MemoryProbeEngine('La luce viene dispersa dalle gocce.')
     core.process_message('u',cid,'Preferisco risposte brevi.')
@@ -1846,3 +2018,171 @@ def test_personality_courtesy_and_correctness_do_not_become_style_utility(core):
     core.process_message('u',cid2,'Spiega la formazione delle stelle.')
     core.process_message('u',cid2,'Risposta corretta.')
     assert core.coalescence_processor.expression_view('u')['outcome_learning']['strong_feedback']==0
+
+
+def test_working_context_fits_required_turn_before_discarding_optional_guidance(core):
+    from allma_model.llm.model_binding import ModelBinding
+    from allma_model.llm.mobile_gemma_wrapper import MobileGemmaWrapper
+
+    class WorkingEngine(MemoryProbeEngine):
+        prepare_working_chat = MobileGemmaWrapper.prepare_working_chat
+
+    from threading import Lock
+    core._llm = engine = WorkingEngine('Posso prima dividere il compito in due parti.')
+    engine.inference_lock = Lock()
+    engine.llm = Mock()
+    engine.llm.tokenize.side_effect = lambda data, **kwargs: data.split()
+    engine.binding = ModelBinding({'general.architecture': 'llama',
+        'tokenizer.chat_template': '{% for m in messages %}[{{m.role}}]{{m.content}}{% endfor %}'},
+        context_size=2048)
+    engine.generate = Mock(wraps=engine.generate)
+    core.coalescence_processor.growth_instruction = Mock(return_value='indizio facoltativo ' * 830)
+    core.temperature_monitor.get_temperatures = Mock(return_value={'battery': 35.0, 'cpu': 35.0})
+    core.system_monitor.get_metabolic_state = Mock(wraps=core.system_monitor.get_metabolic_state)
+    cid = core.start_conversation('u')
+    request = 'Analizza le differenze tra un corso in aula e un corso online per imparare il disegno.'
+    result = core.process_message('u', cid, request)
+    assert result.is_valid
+    fit = result.metadata['generation']['working_context']
+    assert 'growth_style' in fit['omitted_context']
+    assert fit['prompt_limit'] + engine.generate.call_args.kwargs['max_tokens'] + 32 == 2048
+    assert fit['prompt_tokens'] <= 1504
+    prompt = engine.generate.call_args.kwargs['prompt']
+    assert 'indizio facoltativo' not in prompt
+    assert 'Il tuo nome è ALLMA' in prompt and request in prompt
+
+
+def test_budget_followup_uses_host_arithmetic_and_reports_calculation_origin(core):
+    from allma_model.core.learning_insights import response_origin
+    from allma_model.utils.output_contract import sentence_count
+
+    uid = 'price-test'
+    cid = core.start_conversation(uid)
+    core.conversational_memory.store_message(cid,
+        'Il modello Zefiro costa 280 euro e il modello Quarzo costa 320 euro. Il budget iniziale è 500 euro. Conferma in una frase.',
+        {}, 'user', uid)
+    core.conversational_memory.store_message(cid, 'Quarzo costa 5 euro.', {}, 'assistant', uid)
+    core._llm = Mock()
+    events = []
+    reply = core.process_message(uid, cid,
+        'Confronta le due opzioni di prima. Correggo il mio budget da 500 a 300 euro. Indica in due frasi quale modello rientra nel nuovo budget e perché.',
+        stream_callback=events.append)
+    assert reply.is_valid and reply.metadata['generation']['llm_used'] is False
+    assert 'Zefiro (280 €, 20 € sotto)' in reply.content
+    assert 'Quarzo (320 €, 20 € sopra)' in reply.content
+    assert sentence_count(reply.content) == 2
+    assert response_origin(reply.metadata)['label'] == 'Calcolo verificato'
+    assert [e['content'] for e in events if e['type'] == 'answer'] == [reply.content]
+    assert 'Zefiro (280 €, 5 € sopra)' in core.process_message(uid, cid, 'E con 275 euro?').content
+    core._llm.generate.assert_not_called()
+
+
+def test_price_and_arrival_constraints_recompute_in_chat_without_calling_models(core):
+    uid = 'schedule-test'
+    cid = core.start_conversation(uid)
+    core._llm = Mock()
+    core.decision_runtime.route = Mock()
+    core.public_references.lookup = Mock()
+    events = []
+    reply = core.process_message(uid, cid,
+        'Treno Alfa costa 34 euro e arriva alle 17:45. Treno Beta costa 30 euro e arriva alle 18:10. '
+        'Quale treno costa meno di 40 euro e arriva prima delle 18?', stream_callback=events.append)
+    assert reply.is_valid and reply.metadata['generation']['llm_used'] is False
+    assert 'Rispettano entrambi i vincoli: Alfa' in reply.content and 'Esclusi: Beta (arrivo 18:10)' in reply.content
+    assert [event['content'] for event in events if event['type'] == 'answer'] == [reply.content]
+    correction = core.process_message(uid, cid, 'E con 33 euro e entro le 18:10?')
+    assert 'Rispettano entrambi i vincoli: Beta' in correction.content
+    assert 'Esclusi: Alfa (prezzo 34 €)' in correction.content
+    assert correction.metadata['decision']['arrival_comparison']['deadline'] == [1090, True]
+    core._llm.generate.assert_not_called()
+    core.decision_runtime.route.assert_not_called()
+    core.public_references.lookup.assert_not_called()
+
+
+def test_spec_comparison_keeps_constraints_in_normal_chat_without_calling_models(core):
+    uid = 'spec-test'
+    cid = core.start_conversation(uid)
+    core._llm = Mock()
+    core.decision_runtime.route = Mock()
+    core.public_references.lookup = Mock()
+    events = []
+    reply = core.process_message(uid, cid,
+        'Portatile Aster costa 749 euro, ha 16 GB di RAM e pesa 1,45 kg. '
+        'Portatile Brina costa 699 euro, ha 8 GB di RAM e pesa 1350 g. '
+        'Quale portatile costa meno di 800 euro, ha almeno 16 GB di RAM e pesa meno di 1,5 kg?',
+        stream_callback=events.append)
+    assert reply.is_valid and reply.metadata['generation']['llm_used'] is False
+    assert 'Rispettano i vincoli: Aster' in reply.content and 'Esclusi: Brina (RAM 8 GB)' in reply.content
+    assert [event['content'] for event in events if event['type'] == 'answer'] == [reply.content]
+    correction = core.process_message(uid, cid, 'E con 700 euro?')
+    assert 'Rispettano i vincoli: nessuna opzione' in correction.content
+    assert 'Aster (prezzo 749 €), Brina (RAM 8 GB)' in correction.content
+    assert correction.metadata['decision']['spec_comparison']['criteria']['ram'] == ['16', 'GB RAM', True, True]
+    core._llm.generate.assert_not_called()
+    core.decision_runtime.route.assert_not_called()
+    core.public_references.lookup.assert_not_called()
+
+
+def test_colloquial_constraint_and_update_use_the_same_host_calculation(core):
+    uid = 'spoken-criteria-test'
+    cid = core.start_conversation(uid)
+    core._llm = Mock()
+    reply = core.process_message(uid, cid,
+        'Portatile Aster costa 749 euro e ha sedici giga di RAM e pesa 1,45 kg. '
+        'Portatile Cobalto costa 760 euro e ha 32 GB di RAM e pesa millecinquecento grammi. '
+        'Quale portatile costa sotto ottocento euro, ha almeno sedici GB di RAM e non voglio che arrivi a un chilo e mezzo?')
+    assert reply.is_valid and reply.metadata['generation']['llm_used'] is False
+    assert 'Esclusi: Cobalto (peso 1,5 kg)' in reply.content
+    update = core.process_message(uid, cid, 'Fino a un chilo e mezzo.')
+    assert update.is_valid and update.metadata['generation']['llm_used'] is False
+    assert 'Cobalto (prezzo 760 €' in update.content
+    core._llm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize('request_text, answer', [
+    ('Proponi una ricetta per due. Niente uova, al massimo 30 minuti. Preferirei qualcosa al forno.',
+     'Prova ceci e zucchine al forno, pronti in circa venticinque minuti.'),
+    ('Prepara un programma per ripassare geografia. Soltanto la sera. Preferirei usare mappe.',
+     'Ogni sera ripassa una regione usando una mappa e poi ricostruisci a memoria i luoghi principali.'),
+])
+def test_explicit_preferences_in_general_dialogue_do_not_replace_requirements(core, request_text, answer):
+    uid = 'criteria-dialogue-test'
+    cid = core.start_conversation(uid)
+    core._llm = Mock()
+    core._llm.generate.return_value = answer
+    core._llm.get_generation_meta.return_value = {'finish_reason': 'stop'}
+    result = core.process_message(uid, cid, request_text)
+    assert result.is_valid
+    prompt = core._llm.generate.call_args.kwargs['prompt']
+    assert 'Usa le preferenze per scegliere fra risultati conformi.' in prompt
+    assert request_text in prompt
+    criteria = result.metadata['decision']['task_criteria']
+    assert criteria['scope'] == 'current_request' and criteria['requirements'] >= 1 and criteria['preferences'] == 1
+
+
+def test_closed_qualitative_choice_can_resolve_without_the_model(core):
+    uid = 'explicit-choice-test'
+    cid = core.start_conversation(uid)
+    core._llm = Mock()
+    result = core.process_message(uid, cid,
+        'Il corso Luna si svolge di sera. Il corso Sole si svolge di mattina e fornisce schemi. '
+        'Soltanto la sera. Preferirei gli schemi già pronti. Quale corso sceglieresti? Rispondi in una frase.')
+    assert result.is_valid and result.content == 'Scegli Luna: di sera.'
+    assert result.metadata['source'] == 'verified_deduction'
+    assert result.metadata['generation']['llm_used'] is False
+    core._llm.generate.assert_not_called()
+
+
+def test_numerical_range_and_single_budget_update_keep_independent_boundaries(core):
+    uid = 'stress-range-test'
+    cid = core.start_conversation(uid)
+    core._llm = Mock()
+    answer = core.process_message(uid, cid,
+        'Portatile Aster costa 600 euro e ha 16 GB di RAM. Portatile Rame costa 750 euro e ha 24 GB di RAM. '
+        'Quale portatile costa almeno 600 euro e costa meno di 800 euro e ha almeno 16 GB di RAM?')
+    assert answer.is_valid and answer.metadata['generation']['llm_used'] is False
+    assert 'Aster (prezzo 600 €' in answer.content and 'Rame (prezzo 750 €' in answer.content
+    update = core.process_message(uid, cid, 'E con 650 euro?')
+    assert update.is_valid and 'Esclusi: Rame (prezzo 750 €)' in update.content
+    assert update.metadata['generation']['llm_used'] is False
+    core._llm.generate.assert_not_called()

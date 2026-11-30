@@ -20,7 +20,7 @@ def isolate_document(html):
     # Event attributes are still used by the local UI. Inline scripts/styles
     # stay supported; remote scripts, network, frames and plugins do not.
     policy = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-              "img-src data:; font-src data:; connect-src 'none'; object-src 'none'; "
+              "img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; "
               "frame-src 'none'; base-uri 'none'; form-action 'none'")
     return html.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="'+policy+'">', 1)
 
@@ -51,6 +51,7 @@ def inline_stylesheets(html, asset_dir):
 
     html = re.sub(r'<link[^>]+rel=[\"\']stylesheet[\"\'][^>]*>', sheet, html, flags=re.I)
     def image(match):
-        data = base64.b64encode(local_path(match.group(2)).read_bytes()).decode('ascii')
-        return match.group(1) + 'data:image/png;base64,' + data + match.group(3)
-    return re.sub(r'(<img\b[^>]*\bsrc=[\"\'])(images/[^\"\']+\.png)([\"\'])', image, html, flags=re.I)
+        path = local_path(match.group(2))
+        data = base64.b64encode(path.read_bytes()).decode('ascii')
+        return f'{match.group(1)}data:image/{path.suffix[1:].lower()};base64,{data}{match.group(3)}'
+    return re.sub(r'(<img\b[^>]*\bsrc=[\"\'])(images/[^\"\']+\.(?:png|webp))([\"\'])', image, html, flags=re.I)

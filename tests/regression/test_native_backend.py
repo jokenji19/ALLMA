@@ -32,10 +32,11 @@ def runtime(tmp_path, monkeypatch):
     driver = Mock(return_value=('QUALCOMM Adreno(TM) 830', backend.TESTED_DRIVER))
     model = tmp_path / MODELS['qwen35_2b']['filename']
     def prepare(**overrides):
+        selected = overrides.pop('model_path', model)
         args = dict(verify_model=verify, cache_root=tmp_path/'cache', soc='SM8750',
                     driver_reader=driver, load=load)
         args.update(overrides)
-        return backend.prepare_runtime(directory, model, **args)
+        return backend.prepare_runtime(directory, selected, **args)
     return SimpleNamespace(directory=directory, prepare=prepare, metadata=metadata,
                            register=register, load=load, verify=verify, driver=driver)
 
@@ -98,6 +99,29 @@ def test_driver_change_does_not_inherit_gpu_approval(runtime, device, driver):
 def test_unverified_model_stays_on_cpu(runtime):
     runtime.verify.return_value = False
     assert runtime.prepare().reason == 'unverified_or_unmeasured_model'
+    runtime.driver.assert_not_called()
+
+
+def test_minicpm_has_the_same_acceleration_and_an_independent_recovery_marker(runtime):
+    qwen = runtime.prepare()
+    model = MODELS['minicpm5_2b']
+    selected = runtime.directory / model['filename']
+    mini = runtime.prepare(model_path=selected)
+    assert mini.kind == 'opencl' and mini.kwargs == qwen.kwargs
+    runtime.verify.assert_called_with(selected,model)
+    assert mini.guard.path != qwen.guard.path
+    mini.guard.path.parent.mkdir(exist_ok=True)
+    mini.guard.path.write_text(json.dumps({'profile': mini.guard.key}))
+    assert runtime.prepare(model_path=selected).reason == 'previous_gpu_operation_incomplete'
+    assert runtime.prepare().kind == 'opencl'
+    assert json.loads(mini.guard.path.read_text())['profile'] == mini.guard.key
+
+
+def test_gpu_does_not_apply_to_unrecognized_filename_or_bad_minicpm_checksum(runtime):
+    assert runtime.prepare(model_path=runtime.directory/'other.gguf').kind == 'cpu'
+    runtime.verify.assert_not_called()
+    runtime.verify.return_value = False
+    assert runtime.prepare(model_path=runtime.directory/MODELS['minicpm5_2b']['filename']).kind == 'cpu'
     runtime.driver.assert_not_called()
 
 

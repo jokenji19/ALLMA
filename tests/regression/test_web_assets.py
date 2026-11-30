@@ -17,6 +17,8 @@ def test_android_document_contains_restyle_and_real_font_without_network():
     assert "url('fonts/" not in html
     image = re.search(r'data:image/png;base64,([^\"]+)', html).group(1)
     assert base64.b64decode(image) == (root/'images/startup-connection.png').read_bytes()
+    portrait = re.search(r'<template id="personality-portrait-media"><img src="data:image/webp;base64,([^"]+)', html).group(1)
+    assert base64.b64decode(portrait) == (root/'images/allma-identity-portrait.webp').read_bytes()
     assert 'src="startup_transition.js"' in html
     bridge=(root.parents[1]/'allma_model/ui/webview_bridge.py').read_text()
     assert "os.path.join(base_path, 'startup_transition.js')" in bridge

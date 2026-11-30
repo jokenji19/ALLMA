@@ -42,6 +42,7 @@ def response_origin(metadata, valid=True):
             'insufficient_progress':('Risposta da rielaborare','Il tentativo non aggiungeva quanto richiesto.'),
             'cancelled':('Risposta interrotta','L’elaborazione è stata annullata. Il tentativo non viene appreso.'),
             'inference_error':('Errore di elaborazione','Si è verificato un errore durante la generazione.'),
+            'context_limit':('Testo troppo lungo per il modello','Dividi il testo in parti più brevi o indica il passaggio da elaborare.'),
             'budget_exhausted':('Limite di elaborazione','La generazione ha raggiunto il limite senza una risposta utilizzabile.'),
             'subject_mismatch':('Risposta non validata','Il tentativo non distingueva correttamente le persone o le esperienze descritte.'),
             'identity_conflict':('Risposta non validata','Il tentativo non rispettava l’identità di ALLMA.'),
@@ -54,8 +55,23 @@ def response_origin(metadata, valid=True):
         return {'kind':'incomplete','label':'Risposta non validata',
             'detail':'La risposta non ha superato tutti i controlli; non è conoscenza verificata.'}
     if source in {'verified_calculation','verified_text_count'} and meta.get('knowledge_verified') is True:
-        return {'kind':'computation','label':'Calcolo verificato',
-            'detail':'Il risultato è stato calcolato da uno strumento di ALLMA, senza affidarlo alla generazione del modello.'}
+        detail = 'Il risultato è stato calcolato da uno strumento di ALLMA, senza affidarlo alla generazione del modello.'
+        calculation = (meta.get('decision') or {}).get('source')
+        if calculation == 'price_comparison':
+            detail = 'ALLMA ha calcolato le differenze usando i prezzi e il budget indicati nella conversazione.'
+        elif calculation == 'arrival_comparison':
+            detail = 'ALLMA ha verificato prezzo e orario usando i valori indicati nella conversazione.'
+        elif calculation == 'spec_comparison':
+            detail = 'ALLMA ha verificato i vincoli numerici usando le specifiche indicate nella conversazione.'
+        return {'kind':'computation','label':'Calcolo verificato','detail':detail}
+    if source == 'verified_deduction' and meta.get('knowledge_verified') is True:
+        detail = 'ALLMA ha verificato le assegnazioni possibili usando i vincoli indicati nella domanda.'
+        deduction = (meta.get('decision') or {}).get('source')
+        if deduction == 'strict_order':
+            detail = 'ALLMA ha verificato le relazioni di ordine indicate nella domanda.'
+        elif deduction == 'explicit_choice':
+            detail = 'ALLMA ha confrontato i requisiti con le caratteristiche dichiarate per ciascuna opzione.'
+        return {'kind':'computation','label':'Deduzione verificata','detail':detail}
     saved = source == 'saved_reference_recall'
     identifier = {'save_id': meta['reference_save_id']} if meta.get('reference_save_id') else {}
     evidence = meta.get('reference_review') or {}
@@ -191,6 +207,84 @@ def _answers(recall, user, limit=12):
             if not item['usable'] and item['detail'] == 'Confermata e disponibile al recupero':
                 item['detail'] = 'Confermata; il recupero resta soggetto ai controlli di contesto e formato'
         return output
+
+
+_PERSONALITY_DISPOSITIONS = {
+    'care': 'Quando cerchi sostegno, tendo a rispondere con più attenzione e delicatezza.',
+    'exploration': 'Quando è utile, tendo a esplorare e ad approfondire.',
+}
+_PERSONALITY_CAUSES = {
+    'preference': 'Preferenza indicata',
+    'request': 'Richieste sullo stile',
+    'feedback': 'Riscontri sullo stile',
+    'disposition': 'Adattamento nel dialogo',
+}
+
+
+def _personality_checkpoint(entry):
+    from .personality_development import AXES, STYLE_CONTEXTS, STYLE_LABELS
+
+    style = entry['style']
+    explicit = style['preferences']
+    signals = [{'label': STYLE_LABELS[value], 'stage': stage, 'overridden': axis in explicit}
+               for axis, (value, stage) in style['requests'].items()]
+    signals.extend({'label': STYLE_LABELS[value], 'stage': stage, 'context': STYLE_CONTEXTS[context],
+                    'overridden': axis in explicit}
+                   for context, axes in style['feedback'].items() for axis, (value, stage) in axes.items())
+    return {
+        'at': entry['at'],
+        'causes': [_PERSONALITY_CAUSES[cause] for cause in entry['causes']],
+        'preferences': [STYLE_LABELS[explicit[axis]] for axis in AXES if axis in explicit],
+        'signals': signals,
+        'mode': style['disposition'],
+        'disposition': _PERSONALITY_DISPOSITIONS.get(style['disposition']),
+    }
+
+
+def personality_snapshot(core, user):
+    """Read the owner's durable style evidence without exporting interaction data."""
+    from .autobiographical_identity import ORIGIN
+    from .personality_development import AXES, STYLE_CONTEXTS, STYLE_LABELS
+    from allma_model.utils.avatar_presence import AvatarPresence
+
+    processor = getattr(core, 'coalescence_processor', None)
+    if not user or processor is None:
+        return {'status': 'unavailable'}
+    expression, disposition, timeline = processor.identity_development_view(user)
+    explicit = expression['preferences']
+    outcomes = expression['outcome_learning']
+    signals = []
+    for axis, item in expression['tendencies'].items():
+        signals.append({
+            'label': STYLE_LABELS[item['value']],
+            'stage': item['stage'],
+            'observations': item['observations'],
+            'overridden': axis in explicit,
+        })
+    for context, axes in outcomes['contexts'].items():
+        for axis, item in axes.items():
+            signals.append({
+                'label': STYLE_LABELS[item['value']],
+                'stage': item['stage'],
+                'context': STYLE_CONTEXTS[context],
+                'positive': item['positive'],
+                'negative': item['negative'],
+                'overridden': axis in explicit,
+            })
+    try:
+        wardrobe = AvatarPresence(getattr(core, 'db_path', None)).wardrobe(user)
+    except (OSError, ValueError):
+        wardrobe = None
+    return {
+        'status': 'ok',
+        'identity': {'name': ORIGIN.name, 'meaning': ORIGIN.name_expansion},
+        'preferences': [STYLE_LABELS[explicit[axis]] for axis in AXES if axis in explicit],
+        'signals': signals,
+        'mode': disposition,
+        'disposition': _PERSONALITY_DISPOSITIONS.get(disposition),
+        'timeline': [_personality_checkpoint(entry) for entry in timeline],
+        'wardrobe': wardrobe,
+    }
 
 
 def snapshot(core, user):

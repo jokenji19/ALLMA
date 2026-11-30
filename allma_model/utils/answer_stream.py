@@ -4,8 +4,12 @@ from allma_model.utils.repetition_guard import repetition_start, requested_repet
 from allma_model.core.autobiographical_identity import identity_conflict, unsupported_personal_claim
 from .output_contract import borrowed_user_experience
 from .dialogue_continuity import wellbeing_question
+from .chat_signals import NON_ASCII_STOPS
 from .source_claims import unbacked_source_claim
 from .dialogue_output import project_answer
+
+_STREAM_BOUNDARY = re.compile(
+    rf'[.!?]+(?=\s)|[{NON_ASCII_STOPS}]+\ufe0f?(?=[^{NON_ASCII_STOPS}\ufe0e\ufe0f])')
 
 
 class AnswerStream:
@@ -52,7 +56,7 @@ class AnswerStream:
         if '```' in self.pending:
             return
         while self.pending:
-            boundary = re.search(r'[.!?](?=\s)', self.pending)
+            boundary = _STREAM_BOUNDARY.search(self.pending)
             if boundary:
                 end = boundary.end()
             elif final:

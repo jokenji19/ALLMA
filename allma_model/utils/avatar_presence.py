@@ -17,11 +17,37 @@ def bounded(value, low=0., high=1., default=0.):
 
 class AvatarPresence:
     PRESENTATIONS = frozenset(('feminine', 'masculine', 'neutral'))
+    OUTFITS = ('charcoal', 'ivory')
+    ACCENTS = ('amber', 'blue')
+    ORIGINAL_WARDROBE = {'outfit': 'charcoal', 'accent': 'amber', 'motion': True}
 
     def __init__(self, db_path=None):
         self.store = CognitiveStateStore(db_path)
         self.identities = {}
         self.appearances = {}
+
+    @classmethod
+    def valid_wardrobe(cls, value):
+        return (isinstance(value, dict) and set(value) == cls.ORIGINAL_WARDROBE.keys()
+                and value['outfit'] in cls.OUTFITS and value['accent'] in cls.ACCENTS
+                and type(value['motion']) is bool)
+
+    def wardrobe(self, owner, choice=None):
+        """Read or save only the portrait's presentation, in its own backup section."""
+        if not isinstance(owner, str) or not owner:
+            raise ValueError('Attributed wardrobe required')
+        if choice is not None and not self.valid_wardrobe(choice):
+            raise ValueError('Unknown wardrobe setting')
+        with self.store.lock:
+            saved = self.store.get('avatar_wardrobe') or {'version': 1, 'profiles': {}}
+            profiles = saved.get('profiles')
+            if (type(saved.get('version')) is not int or saved['version'] != 1 or not isinstance(profiles, dict)
+                    or any(not key or not self.valid_wardrobe(value) for key, value in profiles.items())):
+                raise ValueError('Invalid wardrobe archive')
+            if choice is not None:
+                profiles[owner] = dict(choice)
+                self.store.put('avatar_wardrobe', saved)
+            return dict(profiles.get(owner, self.ORIGINAL_WARDROBE))
 
     def appearance(self, owner, presentation=None):
         """Explicit visual choice, independent of identity and emotional history."""

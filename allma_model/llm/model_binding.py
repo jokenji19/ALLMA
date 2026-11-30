@@ -5,9 +5,15 @@ import re
 from datetime import datetime
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
+from .model_catalog import MODELS
+
 
 class ModelSelectionRequired(ValueError):
     """Personal state is available; a local motor must be selected separately."""
+
+
+class ContextWindowExceeded(ValueError):
+    """The current request and mandatory instructions cannot fit together."""
 
 
 def saved_model_selection(directory,preference_path):
@@ -23,7 +29,11 @@ def saved_model_selection(directory,preference_path):
         except (OSError,ValueError,TypeError) as error:
             raise ModelSelectionRequired('La scelta salvata richiede verifica. Scegli un modello nelle Impostazioni.') from error
     try:
-        selected=select_model(directory,data.get('model_name'))
+        preferred = data.get('model_name')
+        default = MODELS['qwen35_2b']['filename']
+        if preferred is None and (Path(directory) / default).is_file():
+            preferred = default
+        selected=select_model(directory,preferred)
     except ValueError as error:
         raise ModelSelectionRequired('Il modello scelto non è disponibile qui. Scegli o scarica un modello nelle Impostazioni.') from error
     return selected,data.get('reasoning')
@@ -50,6 +60,9 @@ class PreparedChat:
     stops: tuple
     reasoning: bool
     history_removed: int
+    omitted_context: tuple = ()
+    prompt_tokens: int = 0
+    prompt_limit: int = 0
 
 
 class ModelBinding:
@@ -61,7 +74,9 @@ class ModelBinding:
         self.context_size = context_size
         if reasoning is not None and type(reasoning) is not bool:
             raise ValueError('Reasoning capability must be explicitly boolean')
-        self.reasoning = self.architecture in {'qwen3', 'qwen3moe', 'qwen35', 'qwen35moe'} if reasoning is None else reasoning
+        self.minicpm5 = self.architecture == 'llama' and metadata.get('tokenizer.ggml.pre') == 'minicpm5'
+        detected_reasoning = self.minicpm5 or self.architecture in {'qwen3', 'qwen3moe', 'qwen35', 'qwen35moe'}
+        self.reasoning = detected_reasoning if reasoning is None else reasoning
         self.extra_stops = ()
         self.bos, self.eos = bos, eos
         self.template_source = template
@@ -81,21 +96,31 @@ class ModelBinding:
         return binding
 
     def sampling(self):
+        if self.minicpm5:
+            return dict(temperature=1.0, top_p=.95, top_k=40, min_p=0.)
         if self.architecture in {'qwen3', 'qwen3moe', 'qwen35', 'qwen35moe'}:
             return dict(temperature=.6, top_p=.95, top_k=20, min_p=0.)
         return dict(temperature=.4, top_p=.9)
 
-    def prepare(self, messages, tokenize, budget, reasoning=True):
+    def prepare(self, messages, tokenize, budget, reasoning=True, *, optional_context=(), protect_latest=False):
         turns = [dict(m) for m in messages]
         if not turns or turns[-1]['role'] != 'user':
             raise ValueError('A current user message is required')
         if any(m['role'] not in {'system','user','assistant'} or not isinstance(m['content'], str) for m in turns):
             raise ValueError('Unsupported text dialogue message')
-        system = ''
+        optional = list(optional_context)
+        omitted = []
+        system = turns.pop(0)['content'] if turns[0]['role'] == 'system' else None
+        if optional and system is None:
+            raise ValueError('Optional context requires a system instruction')
+        # For a dependent request keep the last exchange with its user anchor.
+        # With no identifiable user turn, keep the latest preceding message.
+        protected = 0
+        if protect_latest and len(turns) > 1:
+            protected = next((len(turns) - 1 - index for index in range(len(turns) - 2, -1, -1)
+                              if turns[index]['role'] == 'user'), 1)
         # Gemma templates accept user/assistant only: preserve the system contract
         # as a distinct preamble in the first user turn rather than dropping it.
-        if self.architecture.startswith('gemma') and turns[0]['role'] == 'system':
-            system = turns.pop(0)['content']
         enabled = self.reasoning and reasoning
         removed = 0
         limit = self.context_size - budget - 32
@@ -104,7 +129,9 @@ class ModelBinding:
         def fail(message):
             raise ValueError(message)
         while True:
-            rendered_turns = turns
+            system_content = '\n'.join([system] + [content for _, content in optional]) if system is not None else ''
+            rendered_turns = ([{'role': 'system', 'content': system_content}] + turns
+                              if system is not None else turns)
             if self.architecture.startswith('gemma'):
                 rendered_turns = []
                 for turn in turns:
@@ -114,8 +141,8 @@ class ModelBinding:
                         rendered_turns[-1]['content'] += '\n\n' + turn['content']
                     else:
                         rendered_turns.append(dict(turn))
-                if system:
-                    rendered_turns[0]['content'] = system + '\n\n' + rendered_turns[0]['content']
+                if system_content:
+                    rendered_turns[0]['content'] = system_content + '\n\n' + rendered_turns[0]['content']
             prompt = self.template.render(messages=rendered_turns, bos_token=self.bos, eos_token=self.eos,
                 add_generation_prompt=True, enable_thinking=enabled, raise_exception=fail,
                 strftime_now=lambda fmt: datetime.now().strftime(fmt))
@@ -123,15 +150,19 @@ class ModelBinding:
                 prompt += '<think>\n'
             elif self.reasoning and not enabled and not prompt.rstrip().endswith('</think>'):
                 prompt += '<think>\n\n</think>\n\n'
-            if len(tokenize(prompt.encode('utf-8'))) <= limit:
-                return PreparedChat(prompt, tuple(dict.fromkeys(filter(None, (self.eos, *self.extra_stops)))), enabled, removed)
-            first = 1 if turns[0]['role'] == 'system' else 0
-            if first >= len(turns)-1:
-                raise ValueError('Current request and identity contract exceed native context')
-            # Keep current request and system contract, removing oldest history.
-            del turns[first]
-            if first < len(turns)-1 and turns[first]['role'] == 'assistant':
-                del turns[first]
+            prompt_tokens = len(tokenize(prompt.encode('utf-8')))
+            if prompt_tokens <= limit:
+                stops = tuple(dict.fromkeys(filter(None, (self.eos, *self.extra_stops))))
+                return PreparedChat(prompt, stops, enabled, removed, tuple(omitted), prompt_tokens, limit)
+            if optional:
+                omitted.append(optional.pop(0)[0])
+                continue
+            removable = len(turns) - 1 - protected
+            if removable <= 0:
+                raise ContextWindowExceeded('Required turn context exceeds the native window')
+            # Remove an entire old exchange where possible.
+            count = 2 if removable >= 2 and turns[1]['role'] == 'assistant' else 1
+            del turns[:count]
             removed += 1
 
 

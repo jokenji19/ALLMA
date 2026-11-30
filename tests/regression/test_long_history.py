@@ -40,6 +40,26 @@ def test_recent_history_time_window_filters_before_limiting(tmp_path):
     assert [r.content for r in rows]==['Turno 58','Turno 59','Turno 60']
 
 
+def test_indexed_conversation_skips_unrelated_archive_and_respects_pending_edits(tmp_path, monkeypatch):
+    memory = ConversationalMemory(storage_dir=str(tmp_path), incremental=True)
+    populate(memory, ['Primo', 'Secondo'], conversation='vecchia')
+    populate(memory, [f'Turno {i}' for i in range(500)], conversation='altra')
+    reopened = ConversationalMemory(storage_dir=str(tmp_path), incremental=True)
+    spy = Mock(wraps=reopened.messages._row)
+    monkeypatch.setattr(reopened.messages, '_row', spy)
+    rows = reopened.recent_messages(128, conversation_id='vecchia')
+    assert [row.content for row in rows] == ['Primo', 'Secondo']
+    assert spy.call_count == 2
+    rows[0].conversation_id = 'altra'
+    reopened.messages.append(Message('vecchia','user','Non ancora salvato',datetime(2025,1,1),{},'u'))
+    assert [r.content for r in reopened.recent_messages(128, conversation_id='vecchia')] == [
+        'Secondo', 'Non ancora salvato']
+    reopened.save_memory()
+    assert [r.content for r in reopened.get_conversation_history('vecchia', limit=2)] == [
+        'Non ancora salvato', 'Secondo']
+    assert len(reopened.messages) == 503
+
+
 @pytest.mark.parametrize('limit',[-1,True,1.5])
 def test_invalid_history_limit_cannot_silently_change_window(tmp_path,limit):
     memory=ConversationalMemory(load_persistent=False,storage_dir=str(tmp_path))

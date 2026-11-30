@@ -32,6 +32,19 @@ HINTS = {
     'listening':'L’utente desidera ascolto: accogli ciò che racconta, senza consigli o soluzioni non richiesti. Evita interrogatori e formule di conforto automatiche.',
     'practical':'L’utente desidera aiuto pratico: riconosci brevemente la situazione e proponi un piccolo passo pertinente, lasciando a lui la scelta.',
 }
+STYLE_LABELS = {
+    'brief':'risposte brevi', 'detailed':'risposte dettagliate',
+    'formal':'tono formale', 'informal':'tono informale',
+    'serious':'risposte senza battute', 'light':'umorismo leggero quando appropriato',
+    'gentle':'tono delicato', 'direct':'risposte dirette',
+    'restrained':'risposte senza domande superflue', 'exploratory':'domande di approfondimento quando utili',
+    'listening':'ascolto senza consigli nei momenti difficili', 'practical':'suggerimenti pratici nei momenti difficili',
+}
+STYLE_CONTEXTS = {
+    'general': 'nei dialoghi generali',
+    'explanation': 'nelle spiegazioni',
+    'support': 'quando cerchi supporto',
+}
 # Closed, self-directed style controls. Quotes, reports and extra tasks fall through.
 _PREFIX = r"(?:(?:d['’]ora in poi|da ora in poi|in generale|con me|per le prossime risposte)[, ]+)?"
 _PATTERNS = {
@@ -124,6 +137,10 @@ def current_requests(text):
     return requests
 
 
+def empty_profile():
+    return {'declared': {}, 'tendencies': {}, 'events': [], 'revision': 0, 'observations': 0}
+
+
 def evolve(state,user_id,event_id,text):
     if not user_id or not event_id or not isinstance(text,str):
         raise ValueError('Attributed stored interaction required')
@@ -135,18 +152,21 @@ def evolve(state,user_id,event_id,text):
     if control is None and not requested:
         return state,{'status':'no_style_evidence'}
     candidate=copy.deepcopy(state)
-    profile=candidate['profiles'].setdefault(user_id,{'declared':{},'tendencies':{},'events':[],
-                                                    'revision':0,'observations':0})
+    profile=candidate['profiles'].setdefault(user_id,empty_profile())
     event=hashlib.sha256(str(event_id).encode()).hexdigest()
     if event in profile['events']:
         return state,{'status':'duplicate_event'}
     if control:
         if control['action']=='reset':
             profile['declared']={};profile['tendencies']={};profile['outcomes']=[]
+            profile.pop('timeline',None)
         elif control['action']=='revoke':
             profile['declared'].pop(control['axis'],None)
             profile['tendencies'].pop(control['axis'],None)
             profile['outcomes']=[r for r in profile.get('outcomes',[]) if r['axis']!=control['axis']]
+            if 'timeline' in profile:
+                from .personality_history import forget_axis
+                profile['timeline'] = forget_axis(profile['timeline'], control['axis'])
         else:
             profile['declared'].update(control['values'])
         status={'set':'preference_saved','revoke':'preference_revoked','reset':'preferences_reset'}[control['action']]
@@ -262,6 +282,8 @@ def validate(state):
             if axis not in AXES or value not in AXES[axis]:raise ValueError('Invalid declared style')
         from .personality_outcomes import validate as validate_outcomes
         validate_outcomes(p.get('outcomes',[]))
+        from .personality_history import validate as validate_timeline
+        validate_timeline(p.get('timeline',[]))
         if not isinstance(p.get('events'),list) or len(p['events'])>256 or any(not isinstance(k,str) or not re.fullmatch('[a-f0-9]{64}',k) for k in p['events']):
             raise ValueError('Invalid expression events')
         for axis,t in p['tendencies'].items():
@@ -289,18 +311,45 @@ def preferences_question(text):
 
 
 def describe_preferences(expression):
-    labels = {'brief':'risposte brevi', 'detailed':'risposte dettagliate',
-              'formal':'tono formale', 'informal':'tono informale',
-              'serious':'senza battute', 'light':'umorismo leggero quando appropriato',
-              'gentle':'delicatezza', 'direct':'risposte dirette',
-              'restrained':'senza domande aggiuntive non necessarie',
-              'exploratory':'domande di approfondimento quando utili',
-              'listening':'ascolto senza consigli nei momenti difficili',
-              'practical':'suggerimenti pratici nei momenti difficili'}
     values = expression.get('preferences',{})
     if not values:
         return 'Non ho preferenze di stile esplicite registrate per te.'
-    return 'Hai indicato queste preferenze di stile: '+', '.join(labels[values[a]] for a in AXES if a in values)+'.'
+    return 'Hai indicato queste preferenze di stile: ' + _style_list(values) + '.'
+
+
+def _style_list(values, limit=len(AXES)):
+    return ', '.join([STYLE_LABELS[values[axis]] for axis in AXES if axis in values][:limit])
+
+
+def explain_development(expression, language):
+    """Explain the same learning process that selects the actual response style."""
+    experienced = bool(expression.get('observations') or expression.get('outcome_learning', {}).get('strong_feedback'))
+    observed, initial, learning = _STYLE_EXPLANATIONS[language]
+    return (observed if experienced else initial) + ' ' + learning
+
+
+def clarify_development(language):
+    return {
+        'it': 'Vuoi approfondire come riconosco una preferenza o come la applico alle risposte?',
+        'en': 'Would you like to know how I recognize a preference or how I apply it to my replies?',
+        'es': '¿Quieres saber cómo reconozco una preferencia o cómo la aplico a mis respuestas?',
+    }[language]
+
+
+_STYLE_EXPLANATIONS = {
+    'it': ('Tengo conto di richieste ricorrenti e dei tuoi riscontri su risposte diverse.',
+           'Il mio stile parte da regole di conversazione di base.',
+           'Una tendenza prende forma quando i segnali si ripetono. '
+           'Le preferenze che mi indichi esplicitamente hanno precedenza sulle tendenze che deduco.'),
+    'en': ('I take recurring requests and your feedback on different replies into account.',
+           'My style starts with basic conversational guidelines.',
+           'A tendency takes shape when I see consistent signals over time. '
+           'The preferences you explicitly share take priority over patterns I infer.'),
+    'es': ('Tengo en cuenta las peticiones recurrentes y tus valoraciones de distintas respuestas.',
+           'Mi estilo parte de reglas básicas de conversación.',
+           'Una tendencia toma forma cuando las señales se repiten. '
+           'Las preferencias que me indicas expresamente tienen prioridad sobre las tendencias que deduzco.'),
+}
 
 
 def history_eligible(record):
@@ -317,21 +366,34 @@ def history_eligible(record):
     if role == 'user' and controls(read('content','')):
         return False
     return not (role == 'assistant' and metadata.get('source') in
-                ('personality_style_control','personality_style_summary','personality_self_description'))
+                ('personality_style_control','personality_style_summary','personality_self_description',
+                 'personality_development_explanation'))
 
 
 def describe(expression,growth):
     """Only describe supported response dispositions, never baseline trait scores."""
-    parts=[]
-    mode=growth.get('response_disposition',{}).get('mode')
-    if mode=='care':parts.append('una tendenza al sostegno attento e delicato')
-    elif mode=='exploration':parts.append('una tendenza a esplorare e approfondire')
-    earned=[item['value'] for item in expression['tendencies'].values() if item['stage']=='integrated']
-    if earned:parts.append('un modo di comunicare che si adatta alle richieste ricorrenti')
-    if any(item['stage']=='integrated' for axes in expression.get('outcome_learning',{}).get('contexts',{}).values() for item in axes.values()):
-        parts.append('un modo di rispondere che tiene conto dei tuoi riscontri documentati')
-    if parts:
-        return 'Dalle nostre interazioni documentate sto sviluppando '+ ' e '.join(parts)+'.'
-    if expression['preferences']:
-        return 'Per ora ho registrato le tue preferenze di comunicazione; il mio modo personale di rispondere deve ancora consolidarsi con l’esperienza.'
-    return 'Il mio modo personale di rispondere non è ancora consolidato: prenderà forma attraverso le nostre interazioni.'
+    preferences = expression['preferences']
+    tendencies = expression['tendencies']
+    contexts = expression.get('outcome_learning', {}).get('contexts', {})
+    parts = []
+    if preferences:
+        parts.append('Tengo conto delle tue preferenze di comunicazione: ' + _style_list(preferences, 3) + '.')
+    retained = {axis:item['value'] for axis, item in tendencies.items() if item['stage'] == 'integrated'
+                and axis not in preferences}
+    if retained:
+        parts.append('Dalle tue richieste ricorrenti ho sviluppato una tendenza a usare '
+                     + _style_list(retained, 3) + '.')
+    for context, scope in STYLE_CONTEXTS.items():
+        learned = {axis:item['value'] for axis, item in contexts.get(context, {}).items()
+                   if item['stage'] == 'integrated' and axis not in preferences}
+        if learned:
+            parts.append(f'Dai tuoi riscontri ho imparato a usare {_style_list(learned, 2)} {scope}.')
+    mode = growth.get('response_disposition', {}).get('mode')
+    if mode == 'care':
+        parts.append('Quando cerchi sostegno tendo a rispondere con attenzione e delicatezza.')
+    elif mode == 'exploration':
+        parts.append('Quando è utile tendo a esplorare e ad approfondire.')
+    if not parts:
+        return ('Il mio modo personale di rispondere non è ancora consolidato. '
+                'Prende forma attraverso le nostre interazioni.')
+    return ' '.join(parts)

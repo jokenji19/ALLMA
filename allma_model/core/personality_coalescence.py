@@ -662,6 +662,7 @@ class CoalescenceProcessor:
     def observe_interaction(self, user_id, event_id, text, response_context=None, *, experience_sequence=None):
         from allma_model.core.emotional_growth import evolve
         from allma_model.core.personality_development import evolve as evolve_expression
+        from allma_model.core.personality_history import record, response_mode
         with self._diary_lock:
             if experience_sequence is not None and experience_sequence <= self.experience_checkpoint:
                 return copy.deepcopy(self.experience_report)
@@ -671,6 +672,10 @@ class CoalescenceProcessor:
                 from allma_model.core.personality_outcomes import evolve as evolve_outcome
                 expression, outcome = evolve_outcome(expression,user_id,event_id,text,response_context)
                 style_report = dict(style_report,outcome_feedback=outcome)
+            if style_report['status'] not in ('preference_revoked', 'preferences_reset'):
+                expression = record(self._expression_development, expression, user_id,
+                                    response_mode(self._emotion_growth, user_id), response_mode(candidate, user_id),
+                                    int(time.time()))
             result = dict(report, personality_expression=style_report)
             if candidate is not self._emotion_growth or expression is not self._expression_development or experience_sequence is not None:
                 self._state_store.put('personality', {
@@ -693,6 +698,14 @@ class CoalescenceProcessor:
         from allma_model.core.personality_development import view
         with self._diary_lock:
             return view(self._expression_development,user_id)
+
+    def identity_development_view(self, user_id):
+        from .personality_development import view
+        from .personality_history import response_mode
+
+        with self._diary_lock:
+            timeline = self._expression_development['profiles'].get(user_id, {}).get('timeline', [])
+            return view(self._expression_development, user_id), response_mode(self._emotion_growth, user_id), copy.deepcopy(timeline)
 
     def expression_plan(self, user_id, message, emotional_state=None):
         from allma_model.core.personality_development import plan

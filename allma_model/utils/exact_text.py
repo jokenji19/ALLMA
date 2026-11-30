@@ -74,9 +74,10 @@ def parse_text_count(message):
     plain, output = split_exact_request(plain)
     plain = re.sub(r'[?.!]\s*$', '', plain).strip()
     overlap = None
-    modifier = re.search(r',?\s+(?P<mode>(?:includendo|contando anche) le sovrapposizioni|senza sovrapposizioni)$', plain, re.I)
+    modifier = re.search(r'(?:[,.;?]\s*|\s+)(?P<mode>(?:includendo|contando(?: anche)?|conta(?: anche)?) '
+                         r'le sovrapposizioni|(?:conta )?senza sovrapposizioni)$', plain, re.I)
     if modifier:
-        overlap = not modifier['mode'].casefold().startswith('senza')
+        overlap = 'senza' not in modifier['mode'].casefold()
         plain = plain[:modifier.start()].strip()
     lit = lambda name: '(?P<' + name + '>' + _LITERAL + ')'
     expected = None
@@ -159,7 +160,14 @@ def _characters(text):
     normalized = unicodedata.normalize('NFC', text)
     if all(ord(c) < 0x250 and not unicodedata.category(c).startswith('M') for c in normalized):
         return len(normalized) - normalized.count('\r\n'), 'unicode-latin-graphemes'
-    return _android_graphemes(text), 'android-icu-graphemes'
+    try:
+        return _android_graphemes(text), 'android-icu-graphemes'
+    except ImportError:
+        import os
+        if 'ANDROID_PRIVATE' in os.environ:
+            raise
+        import regex
+        return len(regex.findall(r'\X', text)), 'unicode-regex-graphemes'
 
 
 def count_request(request):

@@ -3,6 +3,7 @@ import os
 import threading
 from pathlib import Path
 from allma_model.utils.model_downloader import ModelDownloader
+from .model_catalog import LEGACY_QWEN3
 
 
 class ModelManager:
@@ -14,11 +15,16 @@ class ModelManager:
     def snapshot(self):
         engine = getattr(self.core, '_llm', None)
         active = Path(engine.model_path).name if engine is not None else None
+        backend = getattr(engine, 'backend_info', {}).get('kind')
+        models = self.downloader.models
+        if active == LEGACY_QWEN3['filename']:
+            models = {**models, 'legacy_qwen3': LEGACY_QWEN3}
         return {'models': [dict(key=key, name=info['name'], quantization=info['quantization'],
                                size_bytes=info['size_bytes'], reasoning=info['reasoning'],
                                **self.downloader.local_status(os.path.join(self.core.models_dir, info['filename']), info),
+                               backend=backend if info['filename'] == active else None,
                                active=info['filename'] == active and getattr(self.core, '_llm_ready', False))
-                           for key, info in self.downloader.models.items()],
+                           for key, info in models.items()],
                 'busy': self._operation.locked(),
                 'selection_required':getattr(self.core,'_model_selection_required',False) is True,
                 'selection_message':getattr(self.core,'_mobile_llm_error',None)

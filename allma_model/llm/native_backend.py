@@ -14,7 +14,12 @@ from allma_model.utils.persistence import atomic_write_json
 
 
 PROFILE = 'adreno830-qwen35-q4km-interactive-60hz-20261024'
+MINICPM5_GPU_PROFILE = 'adreno830-minicpm5-2b-q4km-interactive-60hz'
 TESTED_DRIVER = 'OpenCL 3.0 QUALCOMM build: 0800.64.8 Compiler E031.47.18.56'
+_OPENCL_PROFILES = {
+    'qwen35_2b': (PROFILE, 'gpu-pending.json'),
+    'minicpm5_2b': (MINICPM5_GPU_PROFILE, 'gpu-minicpm5-2b-pending.json'),
+}
 _lock = threading.RLock()
 _handles = {}
 _cpu_registries = set()
@@ -58,7 +63,7 @@ def update_status(*, reserve=False, resume=False):
 class NativeGuard:
     """Unexplained death stays quarantined; a verified APK update may recover."""
     def __init__(self, root, key, *, filename='gpu-pending.json'):
-        if filename not in {'gpu-pending.json','npu-decision-pending.json'}:
+        if filename not in {'gpu-pending.json', 'gpu-minicpm5-2b-pending.json', 'npu-decision-pending.json'}:
             raise ValueError('Unknown native operation marker')
         self.path = Path(root) / filename
         self.key = key
@@ -254,15 +259,17 @@ def prepare_runtime(directory, model_path, *, verify_model, cache_root,
         if (soc if soc is not None else android_soc()) != 'SM8750':
             return cpu('unmeasured_soc')
         from .model_catalog import MODELS
-        model = MODELS['qwen35_2b']
-        if Path(model_path).name != model['filename'] or not verify_model(model_path, model):
+        filename = Path(model_path).name
+        model_key = next((key for key in _OPENCL_PROFILES if MODELS[key]['filename'] == filename), None)
+        if model_key is None or not verify_model(model_path, MODELS[model_key]):
             return cpu('unverified_or_unmeasured_model')
         try:
             name, driver = driver_reader()
             if name != 'QUALCOMM Adreno(TM) 830' or driver != TESTED_DRIVER:
                 return cpu('unmeasured_driver', driver)
-            key = hashlib.sha256((PROFILE + metadata['source_sha256'] + model['sha256'] + driver).encode()).hexdigest()
-            guard = NativeGuard(cache_root, key)
+            profile, marker = _OPENCL_PROFILES[model_key]
+            key = hashlib.sha256((profile + metadata['source_sha256'] + MODELS[model_key]['sha256'] + driver).encode()).hexdigest()
+            guard = NativeGuard(cache_root, key, filename=marker)
             if guard.blocked():
                 return cpu('previous_gpu_operation_incomplete', driver)
             gpu_path = directory / 'libggml-opencl.so'

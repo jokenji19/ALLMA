@@ -2,9 +2,10 @@
 import re
 import unicodedata
 import hashlib
-from .dialogue_recovery import dialogue_history, unanswered_attempt
+from .chat_signals import QUESTION_MARKS, read_chat_signals
+from .dialogue_recovery import dialogue_history, explanation_request, unanswered_attempt
 
-POLICY_VERSION = 5
+POLICY_VERSION = 6
 _CONTINUE = re.compile(r'^(?:continua|prosegui|completa)(?: la risposta precedente| dal punto| da dove| senza ripetere|$)')
 
 
@@ -25,7 +26,8 @@ def _confirmation(message):
     text = normalized(message)
     if re.match(r'^(?:mi confermi|confermi|ho capito bene|è corretto|is that correct|does that mean)\b', text):
         return True
-    return bool('?' in message and re.match(r'^(?:quindi|dunque|perciò|so|therefore)\b', text)
+    return bool(any(mark in message for mark in QUESTION_MARKS)
+                and re.match(r'^(?:quindi|dunque|perciò|so|therefore)\b', text)
                 and not re.match(r'^(?:quindi|dunque|perciò|so|therefore) (?:perché|come|why|how)\b', text)
                 and len(text.split()) > 3)
 
@@ -37,6 +39,28 @@ def _clarifies_subject(message):
 
 def normalized(text):
     return ' '.join(re.findall(r'\w+', unicodedata.normalize('NFKC', text or '').casefold()))
+
+
+def _same_request(current, previous, signals):
+    if not previous:
+        return False
+    if signals.reaction or read_chat_signals(previous).reaction:
+        return current.strip() == previous.strip()
+    text = normalized(current)
+    return bool(text and text == normalized(previous))
+
+
+_RECIPROCAL_LANGUAGE = {
+    'e tu': 'it', 'e tu invece': 'it', 'tu invece': 'it',
+    'and you': 'en', 'what about you': 'en',
+    'y tú': 'es', 'y tu': 'es', 'et toi': 'fr', 'und du': 'de', 'e você': 'pt',
+}
+
+
+def reciprocal_language(message):
+    if not message or re.search(r'["«»“”\x60]', message):
+        return None
+    return _RECIPROCAL_LANGUAGE.get(normalized(message))
 
 
 def explicit_repeat(message):
@@ -78,6 +102,7 @@ class DialogueContinuity:
         history = dialogue_history(history)
         pending = unanswered_attempt(attempts)
         self.message = message
+        self.chat_signals = read_chat_signals(message)
         self.correction = bool(re.search(
             r'\b(?:già chiesto|già risposto|ti ho risposto|te l ho (?:detto|già detto)|'
             r'non ripeterti|non ripetere|stai ripetendo|ti ripeti|hai ripetuto|'
@@ -116,7 +141,7 @@ class DialogueContinuity:
         if self.allow_repeat or asks_checkin or re.search(r'\b(?:scrivi|inventa|esempio|dialogo|roleplay)\b', normalized(message)):
             self.answered_checkin = False
             self.responding_to_checkin = False
-        self.same_request = normalized(message) == normalized(self.previous_question)
+        self.same_request = _same_request(message, self.previous_question, self.chat_signals)
         self.confirmation = bool((self.previous_answer or pending) and _confirmation(message))
         self.subject_clarification = bool((self.previous_answer or pending) and _clarifies_subject(message))
         continue_request = _CONTINUE.match(normalized(message))
@@ -125,17 +150,29 @@ class DialogueContinuity:
         # Compare retries with the latest user request, not an older success.
         last = attempts[-1] if attempts else None
         last_user = next((turn for turn in reversed(attempts) if turn.role == 'user'), None)
+        self.interrupted_request = ''
         self.incomplete_answer = ''
+        last_meta = getattr(last, 'metadata', {}) or {}
+        explicit_resume = bool(continue_request or normalized(message).strip(' .!?') in {
+            'continue', 'resume', 'go on', 'continúa', 'continúa por donde lo dejaste',
+            'continuez', 'poursuis', 'weiter', 'продолжай', '继续', '続けて'})
+        if (explicit_resume and last is not None and last.role == 'assistant'
+                and last_meta.get('source') == 'interrupted_turn'):
+            self.interrupted_request = last_meta.get('resume_request', '')
+            if self.interrupted_request:
+                self.continuation = True
+                self.previous_question = self.interrupted_request
+                self.incomplete_answer = last_meta.get('delivered_tail', '')
         if (last is not None and last.role == 'assistant' and last_user is not None
                 and (getattr(last, 'metadata', {}).get('generation') or {}).get('status') == 'truncated_answer'
                 and continue_request):
             self.continuation = True
             self.incomplete_answer = last.content
-            self.previous_question = last_user.content
+            self.previous_question = last_meta.get('resume_request') or last_user.content
         self.retry_after_failure = bool(last is not None and last.role == 'assistant'
             and getattr(last, 'metadata', {}).get('is_valid') is False
-            and last_user is not None and normalized(last_user.content) == normalized(message))
-        if pending and normalized(pending['request'].content) == normalized(message):
+            and last_user is not None and _same_request(message, last_user.content, self.chat_signals))
+        if pending and _same_request(message, pending['request'].content, self.chat_signals):
             self.retry_after_failure = True
         if self.retry_after_failure and not self.correction:
             self.same_request = True
@@ -144,12 +181,10 @@ class DialogueContinuity:
                      'subject_clarification' if self.subject_clarification else
                      'confirmation' if self.confirmation else 'repeat' if self.allow_repeat else
                      'continuation' if self.continuation else 'retry' if self.retry_after_failure else
-                     'elaboration' if (self.previous_answer or pending) and re.fullmatch(
-                         r'(?:puoi )?(?:spiega(?:re)? meglio|approfondisci|approfondire|perché|perche|come mai|'
-                         r'cosa intendi|cosa vuo[il] dire|in che senso|che significa|cosa significa|'
-                         r'why|what do you mean|what does that mean|explain more|tell me more|'
-                         r'que quieres decir|que significa eso|a que te refieres)',
-                         normalized(message)) else
+                     'elaboration' if (self.previous_answer or pending) and (
+                         explanation_request(message) or re.fullmatch(
+                             r'(?:puoi )?(?:spiega(?:re)? meglio|approfondisci|approfondire|perché|perche|come mai|'
+                             r'why|explain more|tell me more)', normalized(message))) else
                      'provide_details' if last is not None and last.role == 'assistant'
                          and getattr(last, 'metadata', {}).get('source') in ('dialogue_opening', 'grounded_dialogue_recovery', 'clarification') else
                      'request')
@@ -170,13 +205,18 @@ class DialogueContinuity:
             self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'
+        if self.mode == 'request' and reciprocal_language(message):
+            self.mode = 'reciprocal'
         self.previous = normalized(self.previous_answer)
         # An equation copied from a previous turn is not an explanation of an
         # explicitly named new subject. Keep legitimate arithmetic/follow-ups.
         plain = normalized(message)
         self.expects_nonnumeric_explanation = bool(self.previous_answer and
-            re.match(r'^(?:spiega(?:mi)?|descrivi(?:mi)?|explain|describe)\b', plain) and
-            not re.search(r'\d|\b(?:calcol\w*|risultat\w*|operazion\w*|numero|numeri|somma|equazion\w*|precedente|questo|quello|sopra|it|that|previous)\b', plain))
+            re.match(r'^(?:spiega(?:mi)?|descrivi(?:mi)?|explain|describe|expl[ií]ca(?:me)?|descr[ií]be(?:me)?|'
+                     r'explique(?: moi)?|d[eé]cris|erkl[aä]re|beschreibe|explique|explica)\b', plain) and
+            not re.search(r'\d|\b(?:calcol\w*|risultat\w*|operazion\w*|numero|numeri|somma|equazion\w*|'
+                          r'c[aá]lcul\w*|result\w*|n[uú]meros?|suma|ecuaci[oó]n|number|equation|'
+                          r'precedente|questo|quello|sopra|it|that|previous|esto|eso|anterior)\b', plain))
         self.check_duplicate = (not self.factual_correction and not self.allow_repeat and not self.same_request and not self.confirmation
                                 and len(self.previous.split()) >= (4 if self.correction else 8))
 
@@ -210,6 +250,10 @@ class DialogueContinuity:
 
     def duplicate(self, answer):
         from .dialogue_reasoning import copied_without_progress
+        if self.mode == 'reciprocal':
+            opening = re.split(r'[.!?\n]', answer.lstrip(), maxsplit=1)[0]
+            if normalized(opening) == normalized(self.message):
+                return True
         return (self.irrelevant_arithmetic(answer) or (self.check_duplicate and
                 (normalized(answer) == self.previous or self.repeated_fragments(answer)[1]))
                 or (self.avoid_reuse and self.repeated_fragments(answer)[0] > 0)

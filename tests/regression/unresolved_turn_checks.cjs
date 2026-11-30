@@ -39,6 +39,6 @@ context.attachUnresolvedTurn(searchFailure,{kind:'incomplete',label:'Ricerca sen
 const searchStatus=searchFailure.children[0];
 assert.equal(searchStatus.children[1].textContent,'La fonte non copre la domanda.');
 assert.equal(searchStatus.children[2].textContent,'Modifica domanda');
-assert.match(source,/if \(!finalContent.trim\(\)\) attachUnresolvedTurn/);
+assert.match(source,/if \(!displayContent.trim\(\) && status !== 'cancelled'\) \{\s*attachUnresolvedTurn/);
 assert.match(source,/sender === 'bot' && !String\(text \|\| ''\).trim\(\)/);
 console.log('Unresolved-turn UI checks passed, including distinct failure reasons');

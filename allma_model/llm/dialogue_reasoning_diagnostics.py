@@ -27,6 +27,8 @@ class RepeatedDraftOnce:
         return getattr(self.engine, name)
     def prepare_chat(self, *args, **kwargs):
         return self.engine.prepare_chat(*args, **kwargs)
+    def prepare_working_chat(self, *args, **kwargs):
+        return self.engine.prepare_working_chat(*args, **kwargs)
     def generate(self, **kwargs):
         if not self.used:
             self.used, self.draft_id = True, kwargs['request_id']
@@ -47,6 +49,7 @@ class DialogueReasoningRun:
         ('injected_copy', 'Dimmi anche altro su di essa.'))
     report_stem = 'turn_reasoning'
     injected_draft = OLD
+    resume_cases = {}
     def __init__(self):
         from benchmark_iq import CognitiveBenchmark
         self.model = CognitiveBenchmark(profile='quick')
@@ -96,6 +99,17 @@ class DialogueReasoningRun:
                     core.conversational_memory.store_message(cid,OLD,{'identity_policy':POLICY_VERSION,
                         'source':'model_generated','is_valid':True},'assistant',user)
                     core._llm = RepeatedDraftOnce(engine, self.injected_draft)
+                elif kind in self.resume_cases:
+                    cid = core.start_conversation(user)
+                    original, tail, first_draft = self.resume_cases[kind]
+                    core.conversational_memory.store_message(cid, original, {}, 'user', user)
+                    core.conversational_memory.store_message(cid, '', {
+                        'source': 'interrupted_turn', 'is_valid': False,
+                        'generation': {'status': 'cancelled'}, 'resume_request': original,
+                        'delivered_tail': tail,
+                    }, 'assistant', user)
+                    if first_draft:
+                        core._llm = RepeatedDraftOnce(engine, first_draft)
                 if progress_callback: progress_callback(index, len(cases), 'Dialogo e revisione · ' + kind)
                 events = []
                 started = time.monotonic()
@@ -107,7 +121,7 @@ class DialogueReasoningRun:
                     'generation':reply.metadata.get('generation'),
                     'source':reply.metadata.get('source'),
                     'published_text':''.join(e['content'] for e in events if e['type']=='answer'),
-                    'first_draft_injected':kind=='injected_copy','conditions':sample})
+                    'first_draft_injected':isinstance(core._llm, RepeatedDraftOnce),'conditions':sample})
                 core._llm = engine
                 atomic_write_json(path.with_suffix('.json'),summary)
         except GenerationCancelled:
@@ -134,6 +148,26 @@ class DialogueReasoningRun:
 
 
 class RevisionRecoveryRun(DialogueReasoningRun):
-    cases = (('injected_copy', 'Dimmi anche altro su di essa, senza ripetere i punti già detti.'),)
+    cases = (('injected_copy', 'Dimmi anche altro su di essa, senza ripetere i punti già detti.'),
+             ('resume_constraint', 'Continua'),
+             ('resume_implicit_constraints', 'Continua'),
+             ('resume_missing_constraint', 'Continúa'))
+    resume_cases = {
+        'resume_constraint': (
+            'Scrivi una frase su un gatto di nome Timo che vive in un faro sulla Luna.',
+            'Timo non è un gatto, è una volpe.',
+            None,
+        ),
+        'resume_implicit_constraints': (
+            'Scrivi due frasi su un gatto di nome Tito e un cane di nome Bobo.',
+            'Tito era una volpe. Bobo era un lupo.',
+            None,
+        ),
+        'resume_missing_constraint': (
+            'Escribe dos frases sobre un gato llamado Tito y un perro llamado Bobo.',
+            'Tito era un zorro. Bobo era un lobo.',
+            'Tito es un gato que duerme sobre la alfombra. Bobo corre por el patio.',
+        ),
+    }
     report_stem = 'turn_revision'
     injected_draft = OLD + ' Un magnete vicino può deviare l’indicazione.'

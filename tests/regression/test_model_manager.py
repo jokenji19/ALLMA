@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 from allma_model.llm.model_manager import ModelManager
+from allma_model.llm.model_catalog import LEGACY_QWEN3, MODELS
 from allma_model.utils.model_downloader import ModelDownloader
 
 
@@ -15,7 +16,34 @@ def make_core(tmp_path):
 
 def test_optional_model_never_forces_a_startup_download(tmp_path):
     obj = ModelDownloader(str(tmp_path))
-    assert obj.check_models_missing() == ['gemma']
+    assert obj.check_models_missing() == ['qwen35_2b']
+
+
+@pytest.mark.parametrize('available', [LEGACY_QWEN3, MODELS['minicpm5_2b']])
+def test_update_can_start_with_a_verified_existing_model(tmp_path, available):
+    downloader = ModelDownloader(str(tmp_path))
+    downloader._valid = Mock(side_effect=lambda path, info: info['filename'] == available['filename'])
+    assert downloader.check_models_missing() == []
+
+
+def test_catalog_lists_two_choices_and_keeps_an_active_legacy_model_visible(tmp_path):
+    core = make_core(tmp_path)
+    manager = ModelManager(core)
+    assert [m['key'] for m in manager.snapshot()['models']] == ['qwen35_2b','minicpm5_2b','legacy_qwen3']
+    core._llm.model_path = str(tmp_path / MODELS['minicpm5_2b']['filename'])
+    core._llm.backend_info = {'kind': 'opencl'}
+    inventory = manager.snapshot()['models']
+    assert [m['key'] for m in inventory] == ['qwen35_2b','minicpm5_2b']
+    assert inventory[1]['active'] and inventory[1]['backend'] == 'opencl'
+
+
+def test_minicpm_uses_the_normal_download_and_reasoning_switch(tmp_path):
+    core = make_core(tmp_path)
+    manager = ModelManager(core)
+    manager.downloader.download_model = Mock(return_value=(True,None))
+    assert manager.apply('minicpm5_2b',lambda _:None)['changed']
+    assert manager.downloader.download_model.call_args.args[0] == 'minicpm5_2b'
+    core.switch_model.assert_called_once_with('minicpm5-2b-q4_k_m.gguf',reasoning=True)
 
 
 def test_user_choice_verified_download_then_switch_keeps_personal_state(tmp_path):
@@ -81,16 +109,20 @@ def test_verified_cache_shared_between_instances_but_invalidated_by_change(tmp_p
     path = tmp_path/'tiny.gguf'
     path.write_bytes(b'good')
     info = {'size_bytes':4, 'sha256':hashlib.sha256(b'good').hexdigest()}
+    alias = tmp_path/'storage-alias'
+    alias.mkdir()
+    aliased_path = alias/path.name
+    aliased_path.hardlink_to(path)
     first = ModelDownloader(str(tmp_path))
-    second = ModelDownloader(str(tmp_path))
+    second = ModelDownloader(str(alias))
     assert first._valid(str(path), info)
     monkeypatch.setattr(hashlib, 'sha256', Mock(side_effect=AssertionError('Duplicate hash')))
-    assert second._valid(str(path), info)
-    assert second.local_status(str(path), info)['verified']
+    assert second._valid(str(aliased_path), info)
+    assert second.local_status(str(aliased_path), info)['verified']
     path.write_bytes(b'evil')
-    assert not second.local_status(str(path), info)['verified']
+    assert not second.local_status(str(aliased_path), info)['verified']
     with pytest.raises(AssertionError, match='Duplicate hash'):
-        second._valid(str(path), info)
+        second._valid(str(aliased_path), info)
 
 
 def test_concurrent_model_choices_never_start_two_loads(tmp_path):
@@ -113,7 +145,7 @@ def test_concurrent_model_choices_never_start_two_loads(tmp_path):
     try:
         assert entered.wait(2)
         with pytest.raises(RuntimeError, match='già in corso'):
-            manager.apply('gemma', lambda _: None)
+            manager.apply('minicpm5_2b', lambda _: None)
         core.switch_model.assert_not_called()
     finally:
         release.set()

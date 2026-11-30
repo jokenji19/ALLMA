@@ -95,6 +95,12 @@ def _check_answer(core, question, event, history):
     from .autobiographical_identity import grounded_reply
     from allma_model.utils.exact_calculation import calculation_reply
     from allma_model.utils.exact_text import text_count_reply
+    from allma_model.utils.label_deduction import label_deduction_reply
+    from allma_model.utils.order_deduction import order_deduction_reply
+    from allma_model.utils.price_comparison import price_comparison_reply
+    from allma_model.utils.arrival_comparison import arrival_comparison_reply
+    from allma_model.utils.spec_comparison import spec_comparison_reply
+    from allma_model.utils.explicit_choice import explicit_choice_reply
     from allma_model.utils.contextual_references import contextual_identity_question, contextual_reference_request
     from allma_model.utils.contribution_review import history_contribution, select_contribution
     from allma_model.utils.public_references import local_only_request, person_or_group_question, public_topic
@@ -102,12 +108,18 @@ def _check_answer(core, question, event, history):
     from allma_model.utils.online_weather import weather_request
 
     original = event.content
-    local = calculation_reply(question) or text_count_reply(question)
+    computed = (order_deduction_reply(question, history) or label_deduction_reply(question, history)
+                or arrival_comparison_reply(question, history) or spec_comparison_reply(question, history)
+                or price_comparison_reply(question, history) or explicit_choice_reply(question))
+    local = calculation_reply(question) or text_count_reply(question) or (computed[0] if computed else None)
+    if local and local[1] in ('price_comparison_clarification', 'arrival_comparison_clarification',
+                              'spec_comparison_clarification'):
+        return {'status': 'unresolved'}, None
     if local is None:
         candidate = grounded_reply(question, core.conversational_memory, event.user_id, core.user_profile)
         if candidate and candidate[1] == 'origin_identity':
             local = candidate
-    if local and local[1] in ('verified_calculation', 'verified_text_count', 'origin_identity'):
+    if local and local[1] in ('verified_calculation', 'verified_text_count', 'verified_deduction', 'origin_identity'):
         answer, source, _ = local
         status = 'supported' if normalize(answer) == normalize(original) else 'corrected'
         return {'status': status, 'text': answer,

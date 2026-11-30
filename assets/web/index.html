@@ -365,6 +365,11 @@
                     <span class="nav-text">Cosa imparo</span>
                 </button>
 
+                <button class="nav-item" onclick="openPanel('personality')">
+                    <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1Z"/></svg></span>
+                    <span class="nav-text">Identità e personalità</span>
+                </button>
+
                 <button class="nav-item" id="dream-journal-btn" onclick="openPanel('dream')">
                     <span class="icon icon-indigo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13A8 8 0 0 1 11 4a8 8 0 1 0 9 9Z"/></svg></span>
                     <span class="nav-text">Diario Sogni</span>
@@ -466,6 +471,118 @@
             </section>
             <div id="learning-content" aria-live="polite"><p>Apri questa pagina per consultare l’apprendimento.</p></div>
             <p class="section-desc learning-footnote">Le conferme personali sono esperienze, non prove universali. Il modello linguistico mantiene i suoi pesi: memoria e strategie appartengono ad ALLMA.</p>
+        </div>
+    </main>
+
+    <main id="panel-personality" class="app-view screen hidden" data-screen="personality" aria-labelledby="panel-personality-title" hidden>
+        <header class="screen-header personality-header">
+            <button type="button" class="screen-back" onclick="appNav.back()" aria-label="Indietro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg><span data-back-label>Chat</span></button>
+            <h1 id="panel-personality-title" class="brain-sr-only" tabindex="-1" data-screen-heading>Identità e personalità</h1>
+            <button type="button" class="personality-menu-button" id="personality-open-options" onclick="appNav.go('personality/options')" aria-label="Opzioni di ALLMA" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+        </header>
+        <section id="personality-identity" class="personality-identity" aria-label="Ritratto di ALLMA" hidden>
+            <div class="identity-3d-stage" id="identity-3d-stage" role="group" aria-label="Vista del ritratto">
+                <template id="personality-portrait-media"><img src="images/allma-identity-portrait.webp" alt=""></template>
+                <canvas id="personality-portrait-live" width="512" height="512" role="img" aria-label="Ritratto di ALLMA" hidden></canvas>
+                <canvas id="identity-3d-canvas" role="img" aria-label="Ritratto animato di ALLMA" hidden></canvas>
+                <p id="identity-3d-status" role="status"></p>
+                <span id="identity-3d-phase" class="identity-3d-phase" hidden></span>
+            </div>
+            <div id="identity-3d-camera" class="identity-camera" hidden>
+                <div class="identity-camera-tools" id="identity-3d-camera-tools" aria-label="Comandi inquadratura" role="group" hidden>
+                    <button type="button" data-camera="orbit" aria-pressed="true">Ruota</button>
+                    <button type="button" data-camera="pan" aria-pressed="false">Sposta</button>
+                    <button type="button" data-camera="out" aria-label="Allontana">−</button>
+                    <button type="button" data-camera="in" aria-label="Avvicina">+</button>
+                    <button type="button" data-camera="reset" aria-label="Ripristina inquadratura" title="Ripristina inquadratura"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 10a8.5 8.5 0 1 1 1.2 7M3.5 5v5h5"/></svg></button>
+                </div>
+                <button type="button" class="identity-camera-toggle" id="identity-3d-camera-toggle" aria-label="Inquadratura" aria-controls="identity-3d-camera-tools" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="2.6"/></svg></button>
+            </div>
+            <div id="identity-3d-controls" class="identity-3d-controls" hidden>
+                <button type="button" id="identity-3d-play" class="personality-refresh">Riproduci scena</button>
+                <label class="identity-3d-sound"><input type="checkbox" id="identity-3d-audio" checked> Audio di prova</label>
+            </div>
+            <audio id="identity-3d-track" preload="none"></audio>
+        </section>
+        <div class="screen-content personality-layout" id="personality-details" hidden>
+            <p id="personality-status" class="personality-description" role="status"></p>
+            <nav data-personality-page="options" aria-label="Opzioni di ALLMA" hidden>
+                <button type="button" class="settings-link" onclick="appNav.go('personality/appearance')">
+                    <span class="settings-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m16 4 5 3-2 5-3-1v9H8v-9l-3 1-2-5 5-3c1 3 7 3 8 0Z"/></svg></span>
+                    <span class="settings-link-copy"><strong>Aspetto</strong><span>Abbigliamento, accento e movimento</span></span>
+                    <svg class="settings-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+                <button type="button" class="settings-link" onclick="appNav.go('personality/history')">
+                    <span class="settings-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v4l3 2M3.5 10a8.5 8.5 0 1 1 1.2 7M3.5 5v5h5"/></svg></span>
+                    <span class="settings-link-copy"><strong>Identità ed evoluzione</strong><span>Timeline, preferenze e stile</span></span>
+                    <svg class="settings-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+                <button type="button" class="settings-link" onclick="appNav.go('personality/preview')">
+                    <span class="settings-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 11 7-11 7V5Z"/></svg></span>
+                    <span class="settings-link-copy"><strong>Prova animazione</strong><span>Ascolto, riflessione e risposta</span></span>
+                    <svg class="settings-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+            </nav>
+            <div data-personality-page="appearance" hidden>
+                <section id="personality-appearance" hidden>
+                    <div id="personality-appearance-controls" class="personality-appearance-controls">
+                        <label>Abbigliamento
+                            <select id="personality-outfit"><option value="charcoal">Grafite</option><option value="ivory">Avorio</option></select>
+                        </label>
+                        <label>Accento del ritratto
+                            <select id="personality-accent"><option value="amber">Ambra</option><option value="blue">Azzurro</option></select>
+                        </label>
+                        <label class="personality-motion"><input type="checkbox" id="personality-motion"> Movimento del ritratto</label>
+                        <button type="button" id="personality-appearance-reset" class="personality-refresh">Ripristina aspetto originale</button>
+                    </div>
+                    <p id="personality-appearance-status" class="personality-description" role="status"></p>
+                </section>
+            </div>
+            <div data-personality-page="history" hidden>
+                <h2 id="personality-name">ALLMA</h2>
+                <p id="personality-meaning"></p>
+                <section id="personality-timeline" class="personality-section personality-timeline" aria-labelledby="personality-timeline-heading" hidden>
+                    <h2 id="personality-timeline-heading">Timeline dell’identità</h2>
+                    <p id="personality-timeline-empty" class="personality-description">Le nuove tappe compariranno qui quando si registra un cambiamento nel mio stile.</p>
+                    <div id="personality-timeline-controls" class="personality-timeline-controls" hidden>
+                        <label>Tappa <select id="personality-timeline-date"></select></label>
+                        <button type="button" id="personality-timeline-compare" class="personality-refresh" aria-pressed="false">Confronta</button>
+                        <label id="personality-timeline-other-label" hidden>Confronta con <select id="personality-timeline-other"></select></label>
+                    </div>
+                    <div id="personality-timeline-cards" class="personality-timeline-cards" hidden></div>
+                    <p id="personality-timeline-caption" class="personality-description" hidden>Le espressioni illustrano lo stile documentato nelle tappe.</p>
+                </section>
+                <div class="personality-heading">
+                    <h2>Come mi sviluppo</h2>
+                    <button type="button" class="personality-refresh" id="personality-refresh">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8a8 8 0 1 0 .3 7M20 4v4h-4"/></svg>
+                        Aggiorna
+                    </button>
+                </div>
+                <div id="personality-development" hidden>
+                    <p class="personality-description">Il mio stile prende forma dalle tue richieste ricorrenti e dai riscontri che mi dai. Le tue preferenze esplicite hanno la precedenza.</p>
+                    <dl class="personality-counts">
+                        <div><dt>Preferenze</dt><dd id="personality-preferences-count"></dd></div>
+                        <div><dt>In osservazione</dt><dd id="personality-observed-count"></dd></div>
+                        <div><dt>Consolidate</dt><dd id="personality-integrated-count"></dd></div>
+                    </dl>
+                    <section class="personality-section" aria-labelledby="personality-preferences-title">
+                        <h3 id="personality-preferences-title">Le tue preferenze</h3>
+                        <ul class="personality-preferences" id="personality-preferences" hidden></ul>
+                        <p class="personality-description" id="personality-preferences-empty">Puoi indicarmi una preferenza in chat, per esempio scrivendo «Preferisco risposte brevi».</p>
+                    </section>
+                    <section class="personality-section" aria-labelledby="personality-signals-title">
+                        <h3 id="personality-signals-title">Tendenze del mio stile</h3>
+                        <ul class="personality-signals" id="personality-signals" hidden></ul>
+                        <p class="personality-description" id="personality-signals-empty">Le tendenze compariranno qui quando raccoglierò segnali sul mio modo di rispondere.</p>
+                        <p class="personality-description personality-disposition" id="personality-disposition" hidden></p>
+                        <details class="personality-explanation">
+                            <summary>Quando si consolida una tendenza?</summary>
+                            <p class="personality-description">Quando più richieste o riscontri su conversazioni diverse indicano lo stesso stile. I riscontri successivi possono rafforzarlo, cambiarlo o riportarlo in osservazione.</p>
+                        </details>
+                    </section>
+                </div>
+            </div>
         </div>
     </main>
 
@@ -782,6 +899,7 @@
 <option value="perception">Emozioni e urgenza · 24 scenari</option>
 <option value="context_fit">Contesto 2K / 4K / 8K · storia conservata</option>
 <option value="context_inference">Contesto 2K / 4K / 8K · 12 risposte reali</option>
+<option value="delivery_inference">Streaming e ragionamento 48 / 128 · 11 prove</option>
 <option value="reasoning_diagnostic">CPU / GPU e ragionamento · 12 prove</option>
 <option value="reasoning_followup">Passaggio alla risposta e penalità · 15 prove</option>
 <option value="reasoning_validation">Ragionamento · casi nuovi e arresto · 13 prove</option>
@@ -790,7 +908,7 @@
 <option value="recall_storage">Risposte apprese · 8 scenari</option>
 <option value="preservation">Conservazione e backup · 28 scenari</option>
 <option value="idle_runtime">Lavoro a riposo · 12 scenari</option>
-<option value="turn_revision">Revisione mirata · 1 scenario</option>
+<option value="turn_revision">Revisione e ripresa · 4 scenari</option>
 <option value="turn_reasoning">Dialogo e revisione · 4 scenari</option>
 <option value="checkin">Dialogo e contesto · 6 risposte e 2 controlli</option>
 <option value="public_references">Internet e fonti · prova isolata · 1 ricerca pubblica</option>
@@ -1081,6 +1199,9 @@
     <script src="brain_anatomy.js"></script>
     <script src="brain_view.js"></script>
     <script src="learning_ui.js"></script>
+    <script src="personality_portrait.js"></script>
+    <script src="identity_3d.js"></script>
+    <script src="personality_ui.js"></script>
     <script src="web_reference_ui.js"></script>
     <script src="navigation.js"></script>
 </body>

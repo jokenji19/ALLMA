@@ -77,21 +77,28 @@ class RecallStore:
             return checkpoint
 
     def initialize(self):
-        if self.path.exists():
-            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Android app policy can reject hard links even inside private storage.
         # Serialize openers, then publish using the supported atomic rename.
-        # Keep the empty lock file: unlinking it could split waiting openers
-        # across different inodes. It is coordination, not backed-up state.
+        # Keep the marker after migration so a later restart cannot recreate
+        # a missing authoritative database from an obsolete JSON snapshot.
         import fcntl
+        from allma_model.utils.persistence import StateRecoveryRequired
         lock_path = self.path.with_name(self.path.name+'.init.lock')
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os,'O_NOFOLLOW',0), 0o600)
         with os.fdopen(descriptor,'r+b') as lock:
             fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
             try:
+                initialized = bool(lock.read(32))
                 if not self.path.exists():
+                    if initialized:
+                        raise StateRecoveryRequired('Archivio delle risposte apprese mancante dopo la migrazione')
                     self._initialize_locked()
+                if not initialized:
+                    lock.seek(0)
+                    lock.write(b'initialized\n')
+                    lock.flush()
+                    os.fsync(lock.fileno())
             finally:
                 fcntl.flock(lock.fileno(),fcntl.LOCK_UN)
 

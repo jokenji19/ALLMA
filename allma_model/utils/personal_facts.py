@@ -61,7 +61,27 @@ def _query(query):
     return None
 
 
-def personal_reply(message, events, user_id, profile=None, query=None):
+def is_name_exchange(message):
+    from allma_model.core.autobiographical_identity import normalized
+    statement = _statement(message)
+    return bool((statement and statement[0] == 'name' and statement[2] in {'set', 'update'})
+                or _query(normalized(message)) == 'name')
+
+
+_PREFERENCE_STATEMENT = re.compile(
+    r"(?:mi piace|preferisco|mi piacciono|i like|i prefer|me gusta|me gustan|prefiero|"
+    r"j’aime|j'aime|je préfère|ich mag|ich bevorzuge|gosto de|prefiro)"
+    r"\s+[^,.!?\n«»“”\";:]{2,140}[.!]?", re.I)
+_OTHER_REQUEST = re.compile(
+    r'\b(?:ma|però|perché|quando|se|and then|because|but|if|pero|porque|si)\b', re.I)
+
+
+def is_preference_statement(message):
+    """Recognize a closed first-person declaration without accepting a second request."""
+    return bool(_PREFERENCE_STATEMENT.fullmatch(message.strip()) and not _OTHER_REQUEST.search(message))
+
+
+def personal_reply(message, events, user_id, profile=None, query=None, *, project=None):
     """Return attributed answer/source/evidence for a closed supported request.
 
     events must come from user_events(memory, user_id), in archive order. Profile
@@ -85,7 +105,8 @@ def personal_reply(message, events, user_id, profile=None, query=None):
     slot = _query(query if query is not None else normalized(message))
     if slot is None:
         return None
-    state = PersonalFacts(events).fields.get(slot, _empty_state())
+    view = project() if project is not None else PersonalFacts(events)
+    state = view.fields.get(slot, _empty_state())
     values, blocked, evidence, uncertain = (state[key] for key in ('values', 'blocked', 'evidence', 'uncertain'))
     if uncertain or (slot != 'liked_colors' and len(values) > 1):
         label = 'nome' if slot == 'name' else f'{slot} preferito'
@@ -139,6 +160,16 @@ class PersonalFacts:
     def __init__(self, events):
         self.fields = {}
         self._reported_names = {}
+        self._apply(events)
+
+    def extended(self, events):
+        """Publish a new projection without mutating any view used by a turn."""
+        from copy import deepcopy
+        result = deepcopy(self)
+        result._apply(events)
+        return result
+
+    def _apply(self, events):
         for event in events:
             text = event.content.strip()
             parsed = _statement(text)

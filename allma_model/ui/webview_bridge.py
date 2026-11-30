@@ -96,6 +96,15 @@ class WebViewBridge:
                                 if action == 'brain_activity':
                                     self.bridge.handle_brain_activity(effective_val.get('after', 0))
                                     return
+                                if action == 'personality_snapshot':
+                                    self.bridge.handle_personality_snapshot(effective_val.get('request'))
+                                    return
+                                if action == 'personality_wardrobe':
+                                    self.bridge.handle_personality_wardrobe(effective_val.get('request'), effective_val.get('choice'))
+                                    return
+                                if action == 'identity_3d_assets':
+                                    self.bridge.handle_identity_3d_assets(effective_val.get('request'))
+                                    return
                                 if action == 'avatar_configure':
                                     self.bridge.handle_avatar_configuration(effective_val.get('presentation'), effective_val.get('request_id'))
                                     return
@@ -119,7 +128,7 @@ class WebViewBridge:
                                     self.bridge.copy_message(effective_val.get('id'), effective_val.get('text'))
                                     return
                                 if action in ('list_models', 'apply_model'):
-                                    self.bridge.handle_model_action(action, effective_val.get('key'))
+                                    self.bridge.handle_model_action(action, effective_val.get('key'), effective_val.get('request'))
                                     return
                                 if action == 'cancel_benchmark':
                                     bench = getattr(self.bridge, 'active_benchmark', None)
@@ -131,7 +140,7 @@ class WebViewBridge:
                                         return
                                     self.bridge.benchmark_running = True
                                     profile = effective_val.get('profile', 'quick')
-                                    if profile not in ('quick', 'historical', 'extended', 'comparison', 'reasoning', 'support', 'support_roles', 'support_reasoning', 'support_natural', 'operational', 'tool_learning', 'relational', 'perception', 'context_fit', 'context_inference', 'reasoning_diagnostic', 'reasoning_followup', 'reasoning_validation', 'learning_evolution', 'long_session', 'runtime_followup', 'turn_reasoning', 'turn_revision', 'checkin', 'public_references', 'internet_chat', 'memory_recovery', 'recall_storage', 'incremental_storage', 'long_history', 'preservation', 'idle_runtime', 'learning_storage', 'goal_continuity', 'goal_planning', 'plan_experience', 'plan_transfer', 'plan_review', 'plan_comparison', 'dialogue_recovery', 'dialogue', 'growth', 'decider', 'memory', 'memory_contract', 'memory_recall', 'memory_lifecycle', 'memory_personal', 'memory_dialogue', 'greeting', 'greeting_closure', 'personality', 'personality_feedback'):
+                                    if profile not in ('quick', 'historical', 'extended', 'comparison', 'reasoning', 'support', 'support_roles', 'support_reasoning', 'support_natural', 'operational', 'tool_learning', 'relational', 'perception', 'context_fit', 'context_inference', 'delivery_inference', 'reasoning_diagnostic', 'reasoning_followup', 'reasoning_validation', 'learning_evolution', 'long_session', 'runtime_followup', 'turn_reasoning', 'turn_revision', 'checkin', 'public_references', 'internet_chat', 'memory_recovery', 'recall_storage', 'incremental_storage', 'long_history', 'preservation', 'idle_runtime', 'learning_storage', 'goal_continuity', 'goal_planning', 'plan_experience', 'plan_transfer', 'plan_review', 'plan_comparison', 'dialogue_recovery', 'dialogue', 'growth', 'decider', 'memory', 'memory_contract', 'memory_recall', 'memory_lifecycle', 'memory_personal', 'memory_dialogue', 'greeting', 'greeting_closure', 'personality', 'personality_feedback'):
                                         profile = 'quick'
                                     print("🧪 UI Trigger: Starting Benchmark...")
                                     
@@ -191,6 +200,12 @@ class WebViewBridge:
                                             elif profile == 'context_inference':
                                                 from allma_model.llm.context_inference import ContextInferenceRun
                                                 bench = ContextInferenceRun()
+                                            elif profile == 'delivery_inference':
+                                                from allma_model.llm.delivery_inference import DeliveryInferenceRun
+                                                bench = DeliveryInferenceRun()
+                                                self.bridge.call_js_function('resetBenchmarkDelivery')
+                                                bench.preview = lambda key, phase, text: self.bridge.call_js_function(
+                                                    'renderBenchmarkDelivery', ', '.join(map(json.dumps, (key, phase, text))))
                                             elif profile == 'reasoning_diagnostic':
                                                 from allma_model.llm.reasoning_diagnostics import ReasoningDiagnosticRun
                                                 bench = ReasoningDiagnosticRun()
@@ -470,6 +485,12 @@ class WebViewBridge:
                 with open(os.path.join(base_path, 'brain_view.js'), 'r') as f:
                     js += '\n' + f.read()
                 with open(os.path.join(base_path, 'learning_ui.js'), 'r') as f:
+                    js += '\n' + f.read()
+                with open(os.path.join(base_path, 'personality_portrait.js'), 'r') as f:
+                    js += '\n' + f.read()
+                with open(os.path.join(base_path, 'identity_3d.js'), 'r') as f:
+                    js += '\n' + f.read()
+                with open(os.path.join(base_path, 'personality_ui.js'), 'r') as f:
                     js += '\n' + f.read()
                 with open(os.path.join(base_path, 'web_reference_ui.js'), 'r') as f:
                     js += '\n' + f.read()
@@ -862,6 +883,56 @@ class WebViewBridge:
         if result['ok']:
             self.handle_brain_activity()
 
+    def handle_personality_snapshot(self, request):
+        if type(request) is not int or not 0 < request < 2**31:
+            return
+        from allma_model.core.learning_insights import personality_snapshot
+
+        owner = getattr(self.core, '_current_user_id', None) or 'user_default'
+        try:
+            payload = personality_snapshot(self.core, owner)
+        except Exception:
+            payload = {'status': 'unavailable'}
+        if (getattr(self.core, '_current_user_id', None) or 'user_default') != owner:
+            payload = {'status': 'unavailable'}
+        self.call_js_function('receivePersonalitySnapshot', json.dumps(dict(payload, request=request)))
+
+    def handle_personality_wardrobe(self, request, choice):
+        if type(request) is not int or not 0 < request < 2**31:
+            return
+        from allma_model.utils.avatar_presence import AvatarPresence
+        from allma_model.utils.persistence import StateRecoveryRequired
+
+        owner = getattr(self.core, '_current_user_id', None) or 'user_default'
+        result = {'request': request, 'status': 'unavailable'}
+        try:
+            if AvatarPresence.valid_wardrobe(choice):
+                wardrobe = AvatarPresence(getattr(self.core, 'db_path', None)).wardrobe(owner, choice)
+                if (getattr(self.core, '_current_user_id', None) or 'user_default') == owner:
+                    result.update(status='ok', wardrobe=wardrobe)
+        except (OSError, ValueError, StateRecoveryRequired):
+            pass
+        self.call_js_function('receivePersonalityWardrobe', json.dumps(result))
+
+    def handle_identity_3d_assets(self, request):
+        if type(request) is not int or not 0 < request < 2**31:
+            return
+        import base64
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[2] / 'assets/web/identity_3d'
+        try:
+            for name, filename, maximum in (('mesh', 'mesh.json', 280_000),
+                                            ('texture', 'texture.webp', 440_000),
+                                            ('voice', 'scene.mp3', 80_000)):
+                data = (root / filename).read_bytes()
+                if not 0 < len(data) <= maximum:
+                    raise ValueError('3D resource exceeds its budget')
+                payload = {'request': request, 'name': name, 'data': base64.b64encode(data).decode('ascii')}
+                self.call_js_function('receiveIdentity3DAsset', json.dumps(payload))
+        except (OSError, ValueError):
+            self.call_js_function('receiveIdentity3DAsset', json.dumps({'request': request, 'name': 'unavailable'}))
+
     def handle_brain_activity(self, after=0):
         activity = getattr(self.core, 'brain_activity', None)
         if activity is None:
@@ -921,8 +992,15 @@ class WebViewBridge:
 
     def end_stream(self, final_content=None, request_id=None, generation=None, plan_review=None, origin=None):
         self._stream_delivery.finish(request_id)
-        status = (generation or {}).get('status')
-        self.call_js_function("endStream", f"{json.dumps(final_content)}, {json.dumps(request_id)}, {json.dumps(status)}, {json.dumps(plan_review)}, {json.dumps(origin)}")
+        generation = generation or {}
+        timing = {key: generation[key] for key in (
+            'ttft_ms', 'first_model_answer_ms', 'first_answer_ms', 'generation_ms',
+            'delivery_mode', 'delivery_reason', 'reasoning_budget', 'reasoning_tokens',
+            'reasoning_truncated', 'temperature', 'backend', 'prompt_tokens', 'finish_reason',
+            'answer_budget', 'working_context', 'history_turns_removed',
+        ) if key in generation}
+        self.call_js_function('endStream', ', '.join(map(json.dumps, (
+            final_content, request_id, generation.get('status'), plan_review, origin, timing))))
 
     def update_voice_internal_state(self, payload):
         if not self.webview:
@@ -1019,8 +1097,10 @@ class WebViewBridge:
             logging.warning('System notification unavailable')
             return False
 
-    def handle_model_action(self, action, key=None):
+    def handle_model_action(self, action, key=None, request=None):
         """Never hash/download/load a GGUF on the UI thread."""
+        if request is not None and (type(request) is not int or not 0 < request < 2**31):
+            return
         from kivy.app import App
         app = App.get_running_app()
         app = getattr(app, 'internal_app', app)
@@ -1036,7 +1116,8 @@ class WebViewBridge:
         def notify(payload):
             if self._closed:
                 return
-            js = 'if(window.modelUI) window.modelUI.update(' + json.dumps(payload, ensure_ascii=False) + ')'
+            js = 'if(window.modelUI) window.modelUI.update(' + json.dumps(
+                dict(payload, request=request), ensure_ascii=False) + ')'
             Clock.schedule_once(lambda dt: self.execute_js(js))
         def work():
             last_progress = [0.]

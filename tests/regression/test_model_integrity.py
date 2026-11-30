@@ -64,7 +64,7 @@ def test_change_during_hash_is_not_cached(model, monkeypatch):
                                    'hexdigest':staticmethod(digest.hexdigest)})()
     monkeypatch.setattr(module.hashlib, 'sha256', hashing)
     assert not cache.valid(path, info)
-    assert str(path) not in cache.verified
+    assert not cache.inventory(path, info)['verified']
 
 
 def test_concurrent_loaders_share_one_complete_verification(model, monkeypatch):

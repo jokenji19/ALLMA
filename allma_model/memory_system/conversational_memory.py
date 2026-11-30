@@ -77,6 +77,7 @@ class ConversationalMemory:
         self.messages: List[Message] = []
         self._load_error = None
         self._projection_stale = False
+        self._personal_fact_snapshot = None
         self.trauma_log: List[Dict] = [] # AXIOM 3: Sedimentation
         
         # Concurrency safety
@@ -440,9 +441,10 @@ class ConversationalMemory:
         if limit is not None and (type(limit) is not int or limit < 0):
             raise ValueError('Il limite deve essere un intero non negativo')
             
+        from .paged_history import conversation_rows
         with self.lock:
-            selected=(msg for msg in self.messages
-                if msg.conversation_id==conversation_id and delivery_visible(msg.metadata)
+            selected=(msg for msg in conversation_rows(self.messages,conversation_id)
+                if delivery_visible(msg.metadata)
                 and (start_time is None or msg.timestamp>=start_time)
                 and (end_time is None or msg.timestamp<=end_time))
             if limit is None:return sorted(selected,key=lambda msg:msg.timestamp)
@@ -774,10 +776,28 @@ class ConversationalMemory:
             return sum((row.user_id or row.metadata.get('user_id'))==user_id and (role is None or row.role==role)
                        for row in self.messages)
 
-    def recent_messages(self,limit=10,*,predicate=None):
+    def recent_messages(self,limit=10,*,predicate=None,conversation_id=None):
         """Latest matching rows, ordered chronologically, with bounded retention."""
         from .paged_history import recent_rows
-        with self.lock:return recent_rows(self.messages,limit,predicate=predicate)
+        with self.lock:
+            return recent_rows(self.messages,limit,predicate=predicate,conversation_id=conversation_id)
+
+    def personal_facts(self, user_id):
+        """Project attributed facts once, then maintain the active user's snapshot."""
+        from allma_model.core.autobiographical_identity import user_events
+        from allma_model.utils.personal_facts import PersonalFacts
+
+        with self.lock:
+            committed = (self._history_store is not None and self._load_error is None
+                         and not self._changes.dirty['messages'] and not self._changes.deleted['messages'])
+            cached = self._personal_fact_snapshot if committed else None
+            if cached is not None and cached[0] == user_id:
+                self._history_store.check_current_generation()
+                return cached[1]
+            view = PersonalFacts(user_events(self,user_id))
+            if committed:
+                self._personal_fact_snapshot = (user_id, view)
+            return view
 
     def get_recent_history(self,limit=10,user_id=None):
         owned=None
@@ -932,6 +952,8 @@ class ConversationalMemory:
                 from collections import Counter
                 count_delta=Counter()
                 dirty=list(self._changes.dirty['messages'].values())
+                facts_need_replay = bool(self._changes.deleted['messages'] or any(
+                    row._archive_persisted for row in dirty))
                 touched=set(self._changes.dirty['messages'])|self._changes.deleted['messages']
                 legacy_owners_changed=(bool(self._changes.dirty['conversations'] or self._changes.deleted['conversations']
                                            or 'conversation_users' in self._changes.sections)
@@ -944,6 +966,15 @@ class ConversationalMemory:
                 for old in self._changes.deleted_counts.values():
                     if old is not None:count_delta[old]-=1
                 self._history_store.commit(self._changes, self._json_serial)
+                if facts_need_replay:
+                    self._personal_fact_snapshot = None
+                elif self._personal_fact_snapshot is not None:
+                    from allma_model.core.autobiographical_identity import attributed_user_event
+                    user_id, facts = self._personal_fact_snapshot
+                    additions = [row for row in dirty if attributed_user_event(row,user_id)]
+                    if additions:
+                        additions.sort(key=lambda row:row._archive_position)
+                        self._personal_fact_snapshot = (user_id, facts.extended(additions))
                 for key,delta in count_delta.items():self._message_counts[key]=self._message_counts.get(key,0)+delta
                 for row in dirty:
                     uid=row.user_id or row.metadata.get('user_id')
@@ -1024,6 +1055,7 @@ class ConversationalMemory:
                     changes.committed();changes.loading=False
                     for name,value in candidate.items():object.__setattr__(self,name,value)
                     self._changes=changes
+                    self._personal_fact_snapshot = None
                     self.__dict__.pop('_activity_snapshots',None)
                     self._history_highwater=plan['highwater']
                     self._message_counts=plan['message_counts']

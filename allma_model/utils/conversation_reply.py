@@ -8,7 +8,11 @@ from dataclasses import dataclass
 import json
 import re
 
+from .chat_signals import NON_ASCII_STOPS, QUESTION_MARKS
+
 VERSION = 1
+_ENDING_RUN = re.compile(rf'[.!?{NON_ASCII_STOPS}]+')
+_URL = re.compile(r'https?://[^\s<>«»“”"「」『』`]+', re.I)
 
 
 def questions(text):
@@ -17,7 +21,7 @@ def questions(text):
     # Punctuation inside reported speech/code is not a question to the user.
     # Preserve quoted alternatives inside a real question verbatim.
     text=text[-2400:]; spans=[];start=0;quote=None;code=False;i=0
-    closing={'«':'»','“':'”','"':'"','`':'`'}
+    closing={'«':'»','“':'”','"':'"','`':'`','「':'」','『':'』'}
     while i<len(text):
         if text.startswith('```',i) and quote is None:
             code=not code;i+=3;start=i;continue
@@ -26,11 +30,24 @@ def questions(text):
             if quote:
                 if char==quote and (i==0 or text[i-1]!='\\'):quote=None
             elif char in closing:quote=closing[char]
-            elif char=='?':
-                value=text[start:i+1].strip()
-                if value:spans.append(value)
-                start=i+1
-            elif char in '.!\n':start=i+1
+            elif char in 'hH' and (url := _URL.match(text, i)):
+                i += len(url[0].rstrip('.!?…' + NON_ASCII_STOPS))
+                continue
+            elif ending := _ENDING_RUN.match(text, i):
+                end = ending.end()
+                marks = ending[0]
+                if any(mark in QUESTION_MARKS for mark in marks):
+                    value = text[start:end].strip()
+                    if value:
+                        spans.append(value)
+                    start = end
+                elif marks != '.' or end == len(text) or text[end].isspace():
+                    # A period inside a decimal, version or hostname isn't a stop.
+                    start = end
+                i = end
+                continue
+            elif char == '\n':
+                start = i+1
         i+=1
     return tuple(spans[-3:])
 

@@ -3,16 +3,18 @@
     'use strict';
     const pages = {
         chat: 'view-chat', settings: 'panel-settings', memory: 'panel-memory', dream: 'panel-dream',
-        learning: 'panel-learning', profile: 'user-modal', voice: 'voice-overlay', diagnostics: 'view-diagnostics'
+        learning: 'panel-learning', personality: 'panel-personality', profile: 'user-modal',
+        voice: 'voice-overlay', diagnostics: 'view-diagnostics'
     };
     const titles = {chat:'Chat',settings:'Impostazioni',memory:'Memoria',dream:'Diario dei sogni',
-        learning:'Cosa imparo', profile:'Il tuo profilo',voice:'Voce',diagnostics:'Diagnostica',
+        learning:'Cosa imparo', personality:'Identità e personalità', profile:'Il tuo profilo',voice:'Voce',diagnostics:'Diagnostica',
+        'personality/options':'Opzioni di ALLMA','personality/appearance':'Aspetto','personality/history':'Identità ed evoluzione','personality/preview':'Prova animazione',
         'settings/model':'Modello di ALLMA','settings/chat':'Aspetto e chat',
         'settings/notifications':'Notifiche','settings/internet':'Internet e fonti','settings/dreams':'Sogni e iniziativa','settings/data':'Dati e backup'};
     let stack = [{route:'chat',scroll:0}], cursor = 0, current = 'chat', waitingBack = false;
     const session = 'allma-pages-' + Date.now() + '-' + Math.random().toString(36).slice(2);
     let browserHistory = true;
-    const pageName = route => route.startsWith('settings/') ? 'settings' : route;
+    const pageName = route => route.split('/')[0];
     const elementFor = route => document.getElementById(pages[pageName(route)]);
     const contentFor = route => elementFor(route)?.querySelector('.screen-content');
 
@@ -39,6 +41,7 @@
         if(route==='profile' && previous!=='profile') window.prepareProfileFields();
         if(route==='memory') send('__REQUEST_MEMORY_UPDATE__');
         if(route==='learning') window.learningUI?.refresh();
+        if(pageName(route)==='personality') window.personalityUI?.enter(route);
         if(route==='dream') send('__REQUEST_DREAM_HISTORY__');
         if(route==='settings/model') { window.modelUI?.refresh();window.deciderUI?.refresh(); }
         if(route==='settings/data') window.backupUI?.refresh();
@@ -69,6 +72,11 @@
             group.hidden=!settings || route!=='settings/'+group.dataset.settingsPage;
         });
         document.getElementById('settings-title').textContent=titles[route] || 'Impostazioni';
+        if(pageName(route)==='personality') {
+            const title=document.getElementById('panel-personality-title');
+            title.textContent=titles[route];
+            title.classList.toggle('brain-sr-only',route==='personality');
+        }
         const backLabel=cursor>0 ? titles[stack[cursor-1].route] : 'Chat';
         target?.querySelectorAll('[data-back-label]').forEach(label=>label.textContent=backLabel || 'Indietro');
         document.title=(route==='chat'?'ALLMA':titles[route]+' · ALLMA');

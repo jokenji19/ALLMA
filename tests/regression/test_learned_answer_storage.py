@@ -186,6 +186,20 @@ def test_missing_loaded_database_is_not_silently_recreated(tmp_path):
     assert not recall.path.exists()
 
 
+def test_restart_does_not_restore_superseded_learned_answers_when_database_is_missing(tmp_path):
+    legacy = tmp_path/'answer_recall.json'
+    legacy.write_text(json.dumps({'version':1,'records':{'known':learned_record(confirmations=['one','two'])}}))
+    recall = store(tmp_path)
+    assert recall.feedback('known','u','withdraw-confirmation',False)
+    recall.path.rename(tmp_path/'detached-recall.db')
+    reopened = store(tmp_path)
+    assert isinstance(reopened.load_error, StateRecoveryRequired)
+    assert not reopened.path.exists() and reopened.lookup('known','u') is None
+    from allma_model.utils.state_backup import BackupError, StateBackups
+    with pytest.raises(BackupError, match='risposte apprese'):
+        StateBackups(tmp_path).create()
+
+
 def test_lookup_detects_live_corruption_without_breaking_ordinary_chat_path(tmp_path):
     recall=store(tmp_path);confirm(recall)
     recall.path.write_bytes(b'{damaged while running')

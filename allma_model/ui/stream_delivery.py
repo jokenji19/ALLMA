@@ -12,12 +12,14 @@ class StreamDelivery:
         self._request = None
         self._active = False
         self._pending = []
+        self._answer_started = False
 
     def start(self, request):
         with self._lock:
             self.clear()
             self._request = request
             self._active = True
+            self._answer_started = False
 
     def push(self, text, thought, request):
         with self._lock:
@@ -27,7 +29,10 @@ class StreamDelivery:
                 self._pending[-1][0] += text
             else:
                 self._pending.append([text, bool(thought), request])
-            if self._event is None:
+            if not thought and not self._answer_started and text.strip():
+                self._answer_started = True
+                self.flush()
+            elif self._event is None:
                 self._event = self.schedule(self.flush, self.interval)
 
     def flush(self, _dt=0):

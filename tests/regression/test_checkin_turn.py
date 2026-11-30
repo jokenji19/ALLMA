@@ -97,9 +97,10 @@ class Engine:
         self.answers=iter(answers);self.calls=[];self.messages=[];self.reasoning=[]
         self.binding=ModelBinding({'general.architecture':'qwen35',
             'tokenizer.chat_template':'{% for m in messages %}[{{m.role}}]{{m.content}}{% endfor %}[assistant]'},context_size=2048)
-    def prepare_chat(self,messages,budget,reasoning=True):
+    def prepare_chat(self,messages,budget,reasoning=True,**packing):
         self.messages.append(messages);self.reasoning.append(reasoning)
-        return self.binding.prepare(messages,lambda text:text.split(),budget,reasoning=reasoning)
+        return self.binding.prepare(messages,lambda text:text.split(),budget,reasoning=reasoning,**packing)
+    prepare_working_chat = prepare_chat
     def generate(self,**kwargs):
         self.calls.append(kwargs);answer=next(self.answers)
         if kwargs.get('callback'):kwargs['callback'](answer)

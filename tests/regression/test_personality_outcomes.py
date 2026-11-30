@@ -98,6 +98,15 @@ def test_distinct_positive_experiences_integrate_only_the_assessed_axis_and_cont
     assert not plan(state,'u','Spiega il mare in una frase')['values'].get('verbosity')
 
 
+@pytest.mark.parametrize('message', ['Explain why leaves change colour.', 'How does a compass work?',
+                                     '¿Por qué cambia el color?', '¿Cómo funciona una brújula?'])
+def test_learned_explanation_style_has_the_same_context_in_other_languages(message):
+    state = integrate()
+    assert context_for(message) == 'explanation'
+    assert plan(state, 'u', message)['sources']['verbosity'] == 'interaction_outcomes'
+    assert 'verbosity' not in plan(state, 'u', 'Hey, good morning!')['values']
+
+
 def test_explicit_preference_beats_outcome_and_revocation_removes_latent_outcomes():
     state=integrate()
     state,_=request_evolve(state,'u','pref','Preferisco risposte dettagliate.')

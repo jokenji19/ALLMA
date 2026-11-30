@@ -8,6 +8,7 @@ import pytest
 
 from allma_model.llm.context_diagnostics import NOTES
 from allma_model.llm.context_inference import ContextInferenceRun, ExperimentCancellation, MAX_TEMPERATURE, evaluate
+from allma_model.llm.delivery_inference import DeliveryInferenceRun
 from allma_model.llm.model_binding import ModelBinding
 from allma_model.utils.generation_control import check_cancelled
 
@@ -102,6 +103,30 @@ def test_real_context_plan_has_fixed_budgets_no_cache_and_restores_every_consume
     assert_released(source)
     data = json.loads(Path(run.report_path).with_suffix('.json').read_text())
     assert data['completed'] == 12 and data['restored']
+
+
+def test_delivery_comparison_pairs_hold_prompt_sampling_and_answer_reserve_constant(tmp_path):
+    pool, _, source, context = setup(tmp_path)
+    run = DeliveryInferenceRun()
+    run.factory, run.sample = pool.make, context.sample
+    run.setup_brain(source)
+    events = []
+    run.preview = lambda *event: events.append(event)
+    run.run_tests()
+    summary = run.manifest['summary']
+    rows = summary['results']
+    assert summary['completed'] == 11 and summary['restored']
+    assert all(g['max_tokens'] - g['thought_budget'] == 160 for g in pool.generated)
+    for left, right in zip(rows[:8:2], rows[1:8:2]):
+        assert left['case'] == right['case']
+        assert {left['reasoning_budget'], right['reasoning_budget']} == {48, 128}
+        assert (left['prompt_sha256'], left['sampling'], left['seed']) == (
+            right['prompt_sha256'], right['sampling'], right['seed'])
+    assert [row['context_tokens'] for row in rows if row['case'] == 'archivio'] == [2048, 4096]
+    assert all(phase in {'begin', 'finish'} for _, phase, _ in events)
+    assert all(not text for key, phase, text in events
+               if phase == 'finish' and key in {rows[2]['id'], rows[3]['id']})
+    assert_released(source)
 
 
 @pytest.mark.parametrize('when', ['before_load', 'during_load', 'during_generation', 'after_case'])

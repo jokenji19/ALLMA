@@ -113,6 +113,13 @@ class ExperimentCancellation:
 
 
 class ContextInferenceRun:
+    orders = ORDERS
+    report_name = 'context_inference'
+    report_prefix = 'ALLMA_CONTEXT_INFERENCE'
+
+    def cases(self, size):
+        return requests()
+
     def __init__(self):
         self.cancel_event = threading.Event()
         self.manifest = {}
@@ -122,7 +129,7 @@ class ContextInferenceRun:
     def setup_brain(self, existing_brain):
         self.source = existing_brain
         self.report_path = str(Path(existing_brain.db_path).resolve().parent / 'benchmarks/reports' /
-                               ('context_inference_' + uuid.uuid4().hex + '.md'))
+                               (self.report_name + '_' + uuid.uuid4().hex + '.md'))
 
     def _link(self, engine):
         source = self.source
@@ -164,6 +171,48 @@ class ContextInferenceRun:
             report += json.dumps(row['checks'], ensure_ascii=False) + '\n\n'
         path.write_text(report)
 
+    def run_case(self, engine, original_backend, round_index, size, case, cancellation):
+        source = self.source
+        case_id, messages, seed = case
+        before = self.sample(source)
+        # Avoid prefix reuse between cases: this experiment
+        # compares cold prompts, not a warmed continuation cache.
+        with engine.inference_lock:
+            engine.llm.set_cache(None)
+            engine.llm.reset()
+        prepared = engine.prepare_chat(messages, TOTAL_BUDGET, reasoning=True)
+        retained = [note in prepared.prompt for note in NOTES]
+        request_id = 'CONTEXT_EXPERIMENT:' + uuid.uuid4().hex
+        stream = {'tail': '', 'answer_phase': not prepared.reasoning, 'first_answer_ms': None}
+        start = time.perf_counter()
+        def observe(token):
+            if stream['answer_phase']:
+                if token.strip() and stream['first_answer_ms'] is None:
+                    stream['first_answer_ms'] = (time.perf_counter() - start) * 1000
+            else:
+                stream['tail'] = (stream['tail'] + token)[-32:]
+                if '</think>' in stream['tail']:
+                    stream['answer_phase'] = True
+        answer = engine.generate(prompt=prepared.prompt, max_tokens=TOTAL_BUDGET,
+            thought_budget=THOUGHT_BUDGET if prepared.reasoning else None,
+            **engine.binding.sampling(), repeat_penalty=1.10, repeat_last_n=128,
+            stop=list(prepared.stops), native_prompt=True,
+            request_id=request_id, conversation_id=request_id, seed=seed,
+            cancel_event=cancellation, callback=observe)
+        elapsed = (time.perf_counter() - start) * 1000
+        generation = dict(engine.get_generation_meta(request_id) or {})
+        if (generation.get('backend') != original_backend
+                or str(answer).startswith(('Error:', 'Error during inference:'))):
+            raise RuntimeError('Inferenza non completata sul backend atteso')
+        return {'round': round_index, 'context_tokens': size, 'case': case_id,
+               'seed': seed, 'answer': answer, 'checks': evaluate(case_id, answer, retained),
+               'history_pairs_removed': prepared.history_removed,
+               'notes_retained': retained if case_id == 'long' else None,
+               'elapsed_ms': elapsed, 'generation': generation,
+               'first_answer_ms': stream['first_answer_ms'],
+               'before': before, 'after': self.sample(source),
+               'rss_sampled_peak_mib': cancellation.rss_peak_mib}
+
     @native_work
     def run_tests(self, progress_callback=None):
         source = self.source
@@ -183,22 +232,23 @@ class ContextInferenceRun:
             original_backend = old.backend_info.get('kind')
             source._benchmark_active = True
             source._user_active.set()
+        total = sum(len(self.cases(size)) for order in self.orders for size in order)
         summary = {'scope': 'native GGUF inference; synthetic dialogue; no personal state',
                    'model_name': config['model_name'], 'production_context': original_context,
-                   'original_backend': original_backend, 'orders': ORDERS,
-                   'total': 12, 'completed': 0, 'results': [], 'loads': [],
+                   'original_backend': original_backend, 'orders': self.orders,
+                   'total': total, 'completed': 0, 'results': [], 'loads': [],
                    'total_budget': TOTAL_BUDGET, 'reasoning_budget': THOUGHT_BUDGET,
                    'stop_reason': 'running', 'restored': False, 'restore_error': None,
                    'phase': 'reserved'}
         engine, disrupted, failure, cancellation = None, False, None, None
         try:
             self._write(summary)
-            for round_index, order in enumerate(ORDERS, 1):
+            for round_index, order in enumerate(self.orders, 1):
                 for size in order:
                     cancellation = ExperimentCancellation(self)
                     check_cancelled(cancellation)
                     if progress_callback:
-                        progress_callback(len(summary['results']), 12, f'Caricamento contesto {size} · giro {round_index}')
+                        progress_callback(summary['completed'], total, f'Caricamento contesto {size} · giro {round_index}')
                     # Detach/close before the factory is called: at most one Qwen
                     # allocation exists, including failure and restoration paths.
                     if not disrupted:
@@ -220,49 +270,12 @@ class ContextInferenceRun:
                         'backend': dict(engine.backend_info), 'conditions': loaded})
                     if engine.backend_info.get('kind') != original_backend:
                         raise RuntimeError('Backend cambiato: confronto non omogeneo')
-                    for case_id, messages, seed in requests():
+                    for case in self.cases(size):
                         cancellation = ExperimentCancellation(self)
                         check_cancelled(cancellation)
-                        before = self.sample(source)
                         if progress_callback:
-                            progress_callback(len(summary['results']), 12, f'{size} token · {case_id} · giro {round_index}')
-                        # Avoid prefix reuse between cases: this experiment
-                        # compares cold prompts, not a warmed continuation cache.
-                        with engine.inference_lock:
-                            engine.llm.set_cache(None)
-                            engine.llm.reset()
-                        prepared = engine.prepare_chat(messages, TOTAL_BUDGET, reasoning=True)
-                        retained = [note in prepared.prompt for note in NOTES]
-                        request_id = 'CONTEXT_EXPERIMENT:' + uuid.uuid4().hex
-                        stream = {'tail': '', 'answer_phase': not prepared.reasoning, 'first_answer_ms': None}
-                        start = time.perf_counter()
-                        def observe(token):
-                            if stream['answer_phase']:
-                                if token.strip() and stream['first_answer_ms'] is None:
-                                    stream['first_answer_ms'] = (time.perf_counter() - start) * 1000
-                            else:
-                                stream['tail'] = (stream['tail'] + token)[-32:]
-                                if '</think>' in stream['tail']:
-                                    stream['answer_phase'] = True
-                        answer = engine.generate(prompt=prepared.prompt, max_tokens=TOTAL_BUDGET,
-                            thought_budget=THOUGHT_BUDGET if prepared.reasoning else None,
-                            **engine.binding.sampling(), repeat_penalty=1.10, repeat_last_n=128,
-                            stop=list(prepared.stops), native_prompt=True,
-                            request_id=request_id, conversation_id=request_id, seed=seed,
-                            cancel_event=cancellation, callback=observe)
-                        elapsed = (time.perf_counter() - start) * 1000
-                        generation = dict(engine.get_generation_meta(request_id) or {})
-                        if (generation.get('backend') != original_backend
-                                or str(answer).startswith(('Error:', 'Error during inference:'))):
-                            raise RuntimeError('Inferenza non completata sul backend atteso')
-                        row = {'round': round_index, 'context_tokens': size, 'case': case_id,
-                               'seed': seed, 'answer': answer, 'checks': evaluate(case_id, answer, retained),
-                               'history_pairs_removed': prepared.history_removed,
-                               'notes_retained': retained if case_id == 'long' else None,
-                               'elapsed_ms': elapsed, 'generation': generation,
-                               'first_answer_ms': stream['first_answer_ms'],
-                               'before': before, 'after': self.sample(source),
-                               'rss_sampled_peak_mib': cancellation.rss_peak_mib}
+                            progress_callback(summary['completed'], total, f'{size} token · {case[0]} · giro {round_index}')
+                        row = self.run_case(engine, original_backend, round_index, size, case, cancellation)
                         summary['results'].append(row)
                         summary['completed'] = len(summary['results'])
                         summary['phase'] = 'case_completed'
@@ -279,7 +292,7 @@ class ContextInferenceRun:
             try:
                 if progress_callback:
                     try:
-                        progress_callback(len(summary['results']), 12, 'Ripristino la configurazione iniziale')
+                        progress_callback(summary['completed'], total, 'Ripristino la configurazione iniziale')
                     except Exception:
                         pass  # UI feedback cannot prevent runtime restoration.
                 if disrupted:
@@ -315,8 +328,8 @@ class ContextInferenceRun:
             self.manifest = {'cancelled': summary['stop_reason'] != 'completed',
                              'stop_reason': summary['stop_reason'], 'summary': summary}
             self._write(summary)
-            print('ALLMA_CONTEXT_INFERENCE_REPORT ' + str(Path(self.report_path).with_suffix('.json')), flush=True)
-            print('ALLMA_CONTEXT_INFERENCE_SUMMARY ' + json.dumps({key: summary[key] for key in
+            print(self.report_prefix + '_REPORT ' + str(Path(self.report_path).with_suffix('.json')), flush=True)
+            print(self.report_prefix + '_SUMMARY ' + json.dumps({key: summary[key] for key in
                   ('completed', 'total', 'stop_reason', 'restored', 'restore_error')}, ensure_ascii=False), flush=True)
         if summary['restore_error']:
             raise RuntimeError('Il contesto originale non è stato ripristinato; riapri ALLMA')

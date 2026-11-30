@@ -5,33 +5,48 @@ The cache only avoids rereading unchanged models after a native context closes.
 """
 import hashlib
 import os
+from stat import S_ISREG
 import threading
 
 
 class VerifiedModels:
     def __init__(self):
-        self.verified = {}
+        self._verified = {}
         self._locks = {}
         self._guard = threading.Lock()
 
     @staticmethod
     def fingerprint(path, info):
         stat = os.stat(path)
-        if stat.st_size != info['size_bytes']:
+        if not S_ISREG(stat.st_mode) or stat.st_size != info['size_bytes']:
             return None
         return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
                 stat.st_ctime_ns, info['sha256'])
 
+    def inventory(self, path, info):
+        """Report cached integrity without opening the model."""
+        try:
+            fingerprint = self.fingerprint(path, info)
+        except (OSError, KeyError):
+            fingerprint = None
+        return {'available': fingerprint is not None,
+                'verified': fingerprint is not None and self._verified.get(fingerprint[:2]) == fingerprint}
+
     def valid(self, path, info):
         path = os.path.abspath(path)
-        with self._guard:
-            lock = self._locks.setdefault(path, threading.Lock())
-        with lock:
-            try:
-                fingerprint = self.fingerprint(path, info)
-                if fingerprint is None:
+        try:
+            fingerprint = self.fingerprint(path, info)
+            if fingerprint is None:
+                return False
+            # Android bind mounts can address the same private file with distinct
+            # real paths. Share checks by device and inode, with metadata validation.
+            identity = fingerprint[:2]
+            with self._guard:
+                lock = self._locks.setdefault(identity, threading.Lock())
+            with lock:
+                if self.fingerprint(path, info) != fingerprint:
                     return False
-                if self.verified.get(path) == fingerprint:
+                if self._verified.get(identity) == fingerprint:
                     return True
                 digest = hashlib.sha256()
                 with open(path, 'rb') as handle:
@@ -42,10 +57,10 @@ class VerifiedModels:
                 # A download/replacement during verification cannot be certified.
                 if self.fingerprint(path, info) != fingerprint:
                     return False
-                self.verified[path] = fingerprint
+                self._verified[identity] = fingerprint
                 return True
-            except (OSError, KeyError):
-                return False
+        except (OSError, KeyError):
+            return False
 
 
 verified_models = VerifiedModels()

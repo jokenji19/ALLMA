@@ -31,11 +31,11 @@ def test_many_tokens_cross_bridge_once_with_same_text_and_unicode():
     pieces = ['Ciao ', '👩‍💻', '\n', '🌊'] * 25
     for piece in pieces:
         stream.push(piece, False, 7)
-    assert calls == []
+    assert calls == [[['Ciao ', False, 7]]]
     assert len(scheduled) == 1
     assert scheduled[0][1] <= 0.1
     scheduled[0][0].callback(0)
-    assert calls == [[[''.join(pieces), False, 7]]]
+    assert calls[1:] == [[[''.join(pieces[1:]), False, 7]]]
 
 
 def test_final_delivery_precedes_completion_and_late_chunks_are_ignored():
@@ -57,18 +57,20 @@ def test_new_turn_drops_old_pending_events_without_mixing_requests():
     stream.push('vecchio', True, 1)
     stream.start(2)
     stream.push('tardivo', False, 1)
-    stream.push('nuovo', False, 2)
+    stream.push('nuovo ragionamento', True, 2)
     stream.finish(1)  # A stale completion cannot flush the new request.
     assert calls == []
+    stream.push('nuovo', False, 2)
+    assert calls == [[['nuovo ragionamento', True, 2], ['nuovo', False, 2]]]
     stream.finish(2)
-    assert calls == [[['nuovo', False, 2]]]
+    assert len(calls) == 1
     assert scheduled[0][0].cancelled
 
 
 def test_pause_clears_scheduled_updates_and_late_callbacks():
     stream, scheduled, calls = delivery()
     stream.start(None)
-    stream.push('parziale', False, None)
+    stream.push('parziale', True, None)
     stream.clear()
     scheduled[0][0].callback(0)
     stream.push('tardivo', True, None)

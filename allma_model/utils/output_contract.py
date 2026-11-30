@@ -2,6 +2,22 @@
 import json
 import re
 
+from .chat_signals import NON_ASCII_STOPS, has_sentence_content
+
+_QUOTATION_MARKS = '"«»“”「」『』'
+_ASCII_BOUNDARY = r'(?=["»”」』]*(?:\s|$))'
+_SENTENCE_BOUNDARY = re.compile(
+    rf'[.!?]*[{NON_ASCII_STOPS}][.!?{NON_ASCII_STOPS}]*\ufe0f?'
+    rf'|[.!?]*[!?]{_ASCII_BOUNDARY}|(?P<pause>\.{{2,}}|…+)|\.{_ASCII_BOUNDARY}')
+_CLOSE_QUOTE = re.compile(r'["»”」』]+')
+_AFTER_PAUSE = re.compile(r'\s*(\S)')
+_CHAT_SENTENCE_COUNTS = (
+    re.compile(r'\b(?:responde|escribe|explica)\s+en\s+([1-5]|una|dos|tres|cuatro|cinco)\s+(?:frases?|oraciones?)\b'
+               r'|(?:^|(?<=[?!.]))\s*([1-5]|una|dos|tres|cuatro|cinco)\s+(?:frases?|oraciones?)\s+y\s+un\s+emoji\b', re.I),
+    re.compile(r'(?:写|寫|回答|说|說|解释|解釋)(?:成)?\s*([1-5一两兩二三四五])\s*句'),
+)
+_CHAT_NUMBERS = {'una': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
+                 '一': 1, '两': 2, '兩': 2, '二': 2, '三': 3, '四': 4, '五': 5}
 
 # Match a constraint attached to its command, never a format word anywhere in
 # the question. These stay deliberately smaller than a natural-language parser.
@@ -46,7 +62,14 @@ def _contract_text(request):
 
 
 def requested_sentence_count(request):
-    plain = re.sub(r'```.*?(?:```|$)|"[^"\n]*"|«[^»\n]*»|“[^”\n]*”', '', request or '', flags=re.S)
+    plain = re.sub(r'```.*?(?:```|$)|`[^`\n]*`|"[^"\n]*"|«[^»\n]*»|“[^”\n]*”|「[^」\n]*」',
+                   ' ', request or '', flags=re.S)
+    for pattern in _CHAT_SENTENCE_COUNTS:
+        if match := pattern.search(plain):
+            if re.search(r'\bno\s*$|(?:不要|不用|别|別|不必)\s*$', plain[max(0, match.start()-24):match.start()], re.I):
+                return None
+            number = next(group for group in match.groups() if group)
+            return int(number) if number.isdigit() else _CHAT_NUMBERS[number.casefold()]
     if not re.search(r'\b(?:rispond\w*|spiega\w*|scrivi|restituisci|answer|respond|explain)\b', plain, re.I):
         return None
     match = re.search(r'\b(?:in|con|usa|using)\s+(?:(?:esattamente|exactly)\s+)?(\d+|una|due|tre|quattro|cinque|one|two|three|four|five)\s+(?:frasi|frase|sentences|sentence)\b', plain, re.I)
@@ -64,16 +87,62 @@ def sentence_count(text):
     if re.search(r'\b(?:dott|sig|prof|ecc|es|mr|dr)\.', text, re.I):
         return None
     plain = re.sub(r'(?<=\d)[.,](?=\d)', '_', text.strip())
-    # Quotation marks are not sentence boundaries; punctuation inside a
-    # closing quote still closes a sentence.
-    plain = re.sub(r'["«»“”]', '', plain)
-    # A run of punctuation (?! or ...) closes one sentence.
-    parts = re.split(r'[.!?]+(?=\s|$)', plain)
-    return len([part for part in parts if part.strip()])
+    count = start = 0
+    for boundary in _SENTENCE_BOUNDARY.finditer(plain):
+        closure = _CLOSE_QUOTE.match(plain, boundary.end())
+        end = closure.end() if closure else boundary.end()
+        if boundary['pause'] or closure:
+            following = _AFTER_PAUSE.match(plain, end)
+            if following and not following[1].isupper():
+                continue  # Quoted speech or a pause can sit inside a sentence.
+        count += has_sentence_content(plain[start:boundary.start()].strip().strip(_QUOTATION_MARKS))
+        start = end
+    return count + has_sentence_content(plain[start:].strip().strip(_QUOTATION_MARKS))
 
 
 def valid_sentence_count(text, count):
     return not count or sentence_count(text) == count
+
+
+_WORD_LIMIT = re.compile(
+    r'(?:(?P<before>al massimo|in massimo|massimo|max(?:imum(?: de)?)?\.?|'
+    r'non pi[uù] di|non oltre|entro|at most|no more than|up to|'
+    r'como m[aá]ximo|m[aá]ximo(?: de)?|no m[aá]s de|au plus|pas plus de|'
+    r'h[oö]chstens|nicht mehr als|at[eé]|no m[aá]ximo(?: de)?)\s+(?P<count>[1-9][0-9]{0,4})'
+    r'|(?P<after_count>[1-9][0-9]{0,4}))\s+'
+    r'(?:parol[ae]|words?|palabras?|mots?|w[oö]rter(?:n)?|palavras?)\b'
+    r'(?(before)|\s+(?:al massimo|at most|or less|m[aá]ximo|maximum|max\.?)\b)', re.I)
+_WORD_COMMAND = re.compile(
+    r'\b(?:spiega\w*|rispondi\w*|scrivi\w*|riassumi\w*|descrivi\w*|includi|'
+    r'explain|answer|respond|write|summarize|describe|limit|'
+    r'explica\w*|responde\w*|escribe\w*|resume\w*|explique\w*|r[eé]pond\w*|'
+    r'[eé]cris\w*|r[eé]sume\w*|erkl[aä]r\w*|antworte\w*|schreib\w*|responda\w*|escreva\w*)\b', re.I)
+_WORDS = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*", re.UNICODE)
+
+
+def requested_word_limit(request):
+    plain = _contract_text(request)
+    for match in reversed(list(_WORD_LIMIT.finditer(plain))):
+        clause = re.split(r'[.!?;\n]', plain[:match.start()])[-1]
+        command = list(_WORD_COMMAND.finditer(clause))
+        if command:
+            before = clause[:command[-1].start()]
+            if re.search(r"\b(?:non|not|never|don['’]t|no|ne|nicht|n[aã]o)\s*$", before, re.I):
+                continue
+            # A limitation within the subject of the request is not an
+            # answer limit, e.g. "descrivi un concorso con testi di massimo…".
+            if re.search(r'\b(?:di|de|of)\s*$', clause, re.I):
+                continue
+            return int(match['count'] or match['after_count'])
+        if not clause.strip(' ():,'):
+            return int(match['count'] or match['after_count'])
+    return None
+
+
+def word_count(text):
+    # Markdown markers are punctuation; contractions and hyphenated words
+    # count as one. Use the same convention for generation and exact tools.
+    return len(_WORDS.findall(text))
 
 
 def requested_contract(request):

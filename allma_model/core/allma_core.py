@@ -922,7 +922,7 @@ class ALLMACore:
             return None
 
         s = message.strip()
-        if not s:
+        if not any(char.isalpha() for char in s):
             return None
         from allma_model.utils.public_language import identity_question
         from allma_model.utils.response_guidance import correction_language
@@ -933,12 +933,15 @@ class ALLMACore:
         from allma_model.utils.dialogue_reasoning import general_question_language
         if language := general_question_language(s):
             return language
+        from allma_model.utils.runtime_capabilities import reported_physical_activity
+        if activity := reported_physical_activity(s):
+            return activity[1]
 
         if re.search(r"[\u3040-\u30ff\u31f0-\u31ff]", s) or "日本語" in s:
             return "ja"
         if re.search(r"[\u4e00-\u9fff]", s) or any(x in s for x in ("中文", "汉语", "漢語")):
             return "zh"
-        if re.search(r"[\u0600-\u06ff]", s):
+        if any('\u0600' <= char <= '\u06ff' and char.isalpha() for char in s):
             return "ar"
         if re.search(r"[\u0400-\u04ff]", s):
             return "ru"
@@ -1495,14 +1498,15 @@ class ALLMACore:
         """Persist and deliver a host-grounded answer once, with explicit provenance."""
         answer, source, evidence = grounded
         text_tool = source in ('verified_text_count', 'text_count_clarification', 'text_count_unavailable')
-        topic = 'public_reference' if reference_review else 'tool_learning' if tool_action else 'text_count' if text_tool else 'calculation' if source in ('verified_calculation','calculation_error') else 'personal_context'
-        self.brain_activity.emit('tools' if text_tool or source in ('verified_calculation','calculation_error') else
+        deduction = source in ('verified_deduction', 'deduction_limit')
+        topic = 'public_reference' if reference_review else 'tool_learning' if tool_action else 'text_count' if text_tool else 'deduction' if deduction else 'calculation' if source in ('verified_calculation','calculation_error') else 'personal_context'
+        self.brain_activity.emit('tools' if text_tool or deduction or source in ('verified_calculation','calculation_error') else
                                  'identity' if source == 'origin_identity' else 'personality_style' if source.startswith('personality_') else 'memory','completed')
         check_cancelled(cancel_event)
         valid_grounded = source not in ('calculation_error', 'text_count_unavailable', 'text_count_clarification', 'goal_unavailable', 'reference_no_new','reference_unavailable')
         metadata = {'is_valid': valid_grounded, 'identity_policy': POLICY_VERSION,
                     'source': source, 'evidence': evidence, 'user_id': user_id,
-                    'knowledge_verified': source in ('verified_calculation', 'verified_text_count'),
+                    'knowledge_verified': source in ('verified_calculation', 'verified_text_count', 'verified_deduction'),
                     'generation': {'status':source, 'llm_used':False}}
         if valid_grounded and answer.strip() and source != 'research_choices':
             metadata['response_feedback_id'] = uuid4().hex
@@ -1686,6 +1690,8 @@ class ALLMACore:
         if getattr(self, '_benchmark_active', False):
             return ProcessedResponse(content='È in corso il benchmark. Interrompilo per riprendere la conversazione.',
                                      is_valid=False, metadata={'generation': {'status': 'benchmark_busy', 'llm_used': False}})
+        resume_request = None
+        delivered_tail = ""
         try:
             self._current_user_id = user_id
             self._active_conversation = (user_id, conversation_id)
@@ -1744,8 +1750,24 @@ class ALLMACore:
             from allma_model.utils.exact_calculation import calculation_reply
             from allma_model.utils.exact_text import text_count_reply, count_request
             from allma_model.utils.runtime_capabilities import capability_reply, self_description_reply
-            attempt_history = self.conversational_memory.recent_messages(64,predicate=lambda m:
-                m.conversation_id==conversation_id and (m.user_id or m.metadata.get('user_id'))==user_id)
+            attempt_history = self.conversational_memory.recent_messages(64,conversation_id=conversation_id,
+                predicate=lambda m: (m.user_id or m.metadata.get('user_id'))==user_id)
+            from allma_model.utils.label_deduction import label_deduction_reply
+            from allma_model.utils.order_deduction import order_deduction_reply
+            from allma_model.utils.price_comparison import price_comparison_reply
+            from allma_model.utils.arrival_comparison import arrival_comparison_reply
+            from allma_model.utils.spec_comparison import spec_comparison_reply
+            from allma_model.utils.explicit_choice import explicit_choice_reply
+            computed = (order_deduction_reply(message, attempt_history)
+                        or label_deduction_reply(message, attempt_history)
+                        or arrival_comparison_reply(message, attempt_history)
+                        or spec_comparison_reply(message, attempt_history)
+                        or price_comparison_reply(message, attempt_history)
+                        or explicit_choice_reply(message))
+            if computed is not None:
+                grounded, decision = computed
+                return self._finish_grounded_turn(user_id, conversation_id, message, grounded,
+                    cancel_event=cancel_event, stream_callback=stream_callback, decision=decision)
             from allma_model.utils.goal_dialogue import prepare as prepare_goal
             goal_context = None
             try:
@@ -1864,13 +1886,16 @@ class ALLMACore:
                 return self._finish_grounded_turn(user_id, conversation_id, message, grounded,
                     cancel_event=cancel_event, stream_callback=stream_callback, decision=literal_decision)
 
-            recall_history = self.conversational_memory.recent_messages(64,predicate=lambda m:
-                m.conversation_id==conversation_id and (m.user_id or m.metadata.get('user_id'))==user_id
+            recall_history = self.conversational_memory.recent_messages(64,conversation_id=conversation_id,predicate=lambda m:
+                (m.user_id or m.metadata.get('user_id'))==user_id
                 and history_eligible(m) and personality_history_eligible(m))
             language_request = self._detect_language_request(message)
-            if language_request:
+            if language_request and re.search(
+                    r"\b(?:da ora in poi|d['’]ora in poi|da adesso in poi|from now on|"
+                    r"a partir de ahora|de ahora en adelante|désormais|ab jetzt|daqui em diante)\b",
+                    message, re.I):
                 self._explicit_language_lock[conversation_id] = language_request
-            language_code = (self._explicit_language_lock.get(conversation_id)
+            language_code = (language_request or self._explicit_language_lock.get(conversation_id)
                              or self._guess_language_code(message) or self._language_lock.get(conversation_id))
             if language_code:
                 self._language_lock[conversation_id] = language_code
@@ -1893,6 +1918,18 @@ class ALLMACore:
             recall_history = dialogue_history([m for m in recall_history if self._reviewed_history_eligible(m, review_version)])
             from allma_model.utils.dialogue_continuity import DialogueContinuity, POLICY_VERSION as DIALOGUE_POLICY
             continuity = DialogueContinuity(message, recall_history, attempt_history=attempt_history)
+            chat_signals = continuity.chat_signals
+            if chat_signals.punctuation:
+                # The normal recall key ignores terminal ASCII punctuation.
+                # Keep emphasis distinct without invalidating ordinary learned answers.
+                recall_context['expressive_message'] = message.strip()
+            if chat_signals.reaction and not language_request and not self._explicit_language_lock.get(conversation_id):
+                language_code = next((code for turn in reversed(recall_history[-6:])
+                                      if turn.role == 'user' and (code := self._guess_language_code(turn.content))),
+                                     language_code)
+                if language_code:
+                    self._language_lock[conversation_id] = language_code
+                    recall_context['language'] = language_code
             from allma_model.utils.dialogue_task import writing_task, TASK_VERSION
             dialogue_task = writing_task(message) or continuity.question_task
             if dialogue_task is not None:
@@ -1906,9 +1943,7 @@ class ALLMACore:
             personal_view = None
             if (not getattr(self, '_disable_literal_memory_recall', False)
                     and (dialogue_task is None or dialogue_task.kind != 'answer_checkin')):
-                from allma_model.utils.personal_facts import PersonalFacts
-                from allma_model.core.autobiographical_identity import user_events
-                personal_view = PersonalFacts(user_events(self.conversational_memory, user_id))
+                personal_view = self.conversational_memory.personal_facts(user_id)
                 if personal_view.fields:
                     # A correction in another conversation invalidates previously
                     # confirmed answers that depended on the old personal state.
@@ -1917,7 +1952,7 @@ class ALLMACore:
             turn_workspace = TurnWorkspace.build(message, continuity, recall_history)
             recall_context['dialogue_policy_version'] = DIALOGUE_POLICY
             recall_context['turn_reasoning_version'] = REASONING_POLICY
-            from allma_model.utils.output_contract import requested_contract, requested_sentence_count
+            from allma_model.utils.output_contract import requested_contract, requested_sentence_count, requested_word_limit, word_count
             from allma_model.utils.public_references import (
                 explicit_research, freshness_requested, local_only_request, person_or_group_question,
                 public_topic, research_followup, research_language, research_subject, subject_reference,
@@ -1943,7 +1978,12 @@ class ALLMACore:
                 search_query, web_comparison, web_followup,
             )
             reference_result = {'status':'not_applicable','references':[],'network_used':False}
-            contract = requested_contract(message)
+            task_request = turn_workspace.anchor if turn_workspace.interrupted else message
+            contract = requested_contract(task_request)
+            word_limit = requested_word_limit(task_request)
+            sentence_limit = requested_sentence_count(task_request)
+            from allma_model.utils.chat_signals import CHAT_REGISTER, emoji_count, requested_emoji_count
+            emoji_limit = requested_emoji_count(task_request) if contract is None else None
             reference_activity = ((lambda event:stream_callback({'type':'reference','content':event}))
                                   if stream_callback else None)
             resolved_search = research_subject(message, attempt_history)
@@ -2312,11 +2352,15 @@ class ALLMACore:
                         except Exception as error:
                             logging.warning('Cognitive feedback unavailable: %s', error)
             if (recalled is None and not feedback and not continuity.factual_correction
-                    and not answer_correction
+                    and not answer_correction and not turn_workspace.interrupted
+                    and not chat_signals.reaction
                     and not (context or {}).get('disable_answer_recall')
                     and not (goal_context or {}).get('plan_request')):
                 record = self.answer_recall.lookup(recall_key, user_id)
-                if record and not continuity.duplicate(record['answer']) and not identity_conflict(record['answer']) and not unsupported_personal_claim(record['answer'], message):
+                if (record and (word_limit is None or word_count(record['answer']) <= word_limit)
+                        and (emoji_limit is None or emoji_count(record['answer']) == emoji_limit)
+                        and not continuity.duplicate(record['answer']) and not identity_conflict(record['answer'])
+                        and not unsupported_personal_claim(record['answer'], message)):
                     recalled = record['answer']
                     recall_source = 'confirmed_answer_recall'
             if recalled is not None:
@@ -2359,8 +2403,8 @@ class ALLMACore:
             is_complex = "?" in message or len(message.split()) > 3
             
             # Estrai il topic usando TopicExtractor (TF-IDF based)
-            history = self.conversational_memory.recent_messages(128,predicate=lambda m:
-                m.conversation_id==conversation_id and (m.user_id or m.metadata.get('user_id'))==user_id
+            history = self.conversational_memory.recent_messages(128,conversation_id=conversation_id,predicate=lambda m:
+                (m.user_id or m.metadata.get('user_id'))==user_id
                 and self._reviewed_history_eligible(m,review_version) and personality_history_eligible(m))
             history = dialogue_history(history)
             if personal_view is not None:
@@ -2619,6 +2663,9 @@ class ALLMACore:
                         "user_id": user_id,
                     },
                 )
+                resume_request = task_request if turn_workspace.interrupted else turn_workspace.model_request()
+                if turn_workspace.interrupted:
+                    delivered_tail = turn_workspace.incomplete
                 growth_update = self._observe_emotional_growth(user_id, conversation_id, message)
             except Exception as e:
                 logging.warning(f"[ALLMACore] Failed to store user message in ConversationalMemory: {e}")
@@ -2715,6 +2762,7 @@ class ALLMACore:
                 from allma_model.emotional_system.emotion_analysis import prompt_context, support_instruction
                 support_task = support_instruction(emotional_state)
                 memory_variant = getattr(self, '_memory_prompt_variant', 'attributed')
+                optional_context = {}
                 system_prompt = (system_instruction(memory_variant=memory_variant)
                     + (f"\n{language_instruction}" if language_instruction else "")
                     + "\nRispondi direttamente nel formato richiesto. "
@@ -2768,7 +2816,7 @@ class ALLMACore:
                     system_prompt += '\n' + relational['instruction']
                 growth_hint = self.coalescence_processor.growth_instruction(user_id, message, emotional_state)
                 if growth_hint:
-                    system_prompt += "\n" + growth_hint
+                    optional_context['growth_style'] = growth_hint
 
                 if expression['instruction']:
                     system_prompt += '\n' + expression['instruction']
@@ -2781,7 +2829,7 @@ class ALLMACore:
                         logging.warning('Optional volition guidance unavailable: %s', type(error).__name__)
                         volition_hint = ''
                     if volition_hint:
-                        system_prompt += '\n' + volition_hint
+                        optional_context['volition_style'] = volition_hint
                         self.brain_activity.emit('personality_style', 'guidance')
                     expression['volition_guidance_received'] = bool(volition_hint)
 
@@ -2789,6 +2837,9 @@ class ALLMACore:
                     system_prompt += '\n' + dialogue_task.instruction()
 
                 system_prompt += "\n" + reasoning_instruction(message)
+                if word_limit is not None:
+                    system_prompt += (f'\nLa risposta finale può contenere al massimo {word_limit} parole. '
+                                      'Scrivi soltanto la risposta completa entro questo limite.')
                 from allma_model.utils.runtime_capabilities import capability_items
                 if re.search(r"\b(?:sai fare|puoi fare|capacità|funzioni|funzionalità)\b", message, re.I):
                     system_prompt += "\nCapacità operative configurate (non ricordi): " + "; ".join(capability_items(self))
@@ -2797,6 +2848,12 @@ class ALLMACore:
                 if voice_delivery:
                     from allma_model.utils.voice_response import VOICE_INSTRUCTION
                     system_prompt += VOICE_INSTRUCTION
+                style = expression['values']
+                if (not voice_delivery and contract is None and sentence_limit is None
+                        and emoji_limit is None and word_limit is None and goal_context is None
+                        and not (support_task or relational['instruction'])
+                        and style.get('formality') != 'formal' and style.get('humor') != 'serious'):
+                    optional_context['chat_register'] = CHAT_REGISTER
 
                 import hashlib
                 cache_prefix_prompt = f"<|im_start|>system\n{system_prompt}\n\nCONTEXT:\n"
@@ -2880,18 +2937,22 @@ class ALLMACore:
                     prefixes = orchestra_result.get('user_prefix', [])
                     if prefixes:
                         prefix_str = prefixes if isinstance(prefixes, str) else " ".join(prefixes)
-                        advanced_context_lines.append(f"Suggerimenti Moduli: {prefix_str}")
+                        optional_context['module_suggestions'] = f'Suggerimenti Moduli: {prefix_str}'
                     
                     # System Instructions (e.g. style adaptation)
                     sys_instr = orchestra_result.get('system_instruction', [])
                     if sys_instr:
                         instr_str = sys_instr if isinstance(sys_instr, str) else " ".join(sys_instr)
-                        advanced_context_lines.append(f"Direttive: {instr_str}")
+                        module_guidance = f'Direttive: {instr_str}'
+                        if goal_context is not None or support_task or relational['instruction']:
+                            advanced_context_lines.append(module_guidance)
+                        else:
+                            optional_context['module_style'] = module_guidance
                 
                 if legacy_output:
                     # Only inject high-level context, not debug warnings
                     if legacy_output.social_context and not legacy_output.social_context.startswith('Formalità:'):
-                        advanced_context_lines.append(f"Contesto Sociale: {legacy_output.social_context}")
+                        optional_context['social_context'] = f'Contesto Sociale: {legacy_output.social_context}'
 
                 # --- AXIOM 1: PROPRIOCEPTION (Individuation) ---
                 # "I know where I end and you begin."
@@ -2954,14 +3015,23 @@ class ALLMACore:
                     logging.warning(f"Failed to retrieve history for complexity check: {e}")
                     conversation_history = []
                     
-                complexity_level = self._analyze_query_complexity(message, conversation_history, intent=intent)
+                complexity_level = self._analyze_query_complexity(task_request, conversation_history, intent=intent)
+                if not (support_task or relational['instruction']) and emotion_context:
+                    optional_context['emotion_context'] = self._compact_context_part(emotion_context)
+                    emotion_context = ''
                 if complexity_level == "SIMPLE":
-                    advanced_context_str = ""
-                    # A short request can still depend on personal evidence.
-                    # Simplify optional context, never discard an executed lookup.
+                    optional_context = {key: value for key, value in optional_context.items()
+                                        if key not in ('social_context', 'module_suggestions', 'module_style')}
                 
                 # --- PROMPT V8.4 SINGLE-PASS: COSTRUZIONE MANUALE (SI REASONING TAGS) ---
                 model_message = dialogue_task.model_request if dialogue_task is not None else turn_workspace.model_request()
+                scoped_chat_format = emoji_limit is not None and sentence_limit is not None and complexity_level != 'COMPLEX'
+                attributed_chat = dialogue_task is None and not turn_workspace.interrupted and scoped_chat_format
+                if attributed_chat:
+                    # Preserve the report and format verbatim while making the
+                    # speaker boundary explicit for small instruction models.
+                    model_message = ('L’utente dice: ' + json.dumps(model_message, ensure_ascii=False)
+                                     + '\nScrivi la risposta che gli diresti in chat.')
                 turn_decision['reference_request_normalized'] = model_message != message
                 if dialogue_task is not None:
                     turn_decision['task_request_normalized'] = model_message != message
@@ -2977,12 +3047,40 @@ class ALLMACore:
                                   ensure_ascii=False)) if answer_correction else '',
                 ]))
                 
-                system_prompt += "\n" + continuity.guidance()
-                system_prompt += turn_workspace.instruction()
+                drop_order = ('chat_register', 'module_suggestions', 'social_context', 'volition_style',
+                              'growth_style', 'module_style', 'emotion_context')
+                optional_blocks = tuple((key, optional_context[key]) for key in drop_order if optional_context.get(key))
+                legacy_optional = '\n'.join(text for _, text in optional_blocks)
+
+                if not turn_workspace.interrupted:
+                    system_prompt += "\n" + continuity.guidance()
+                from allma_model.utils.task_criteria import read_task_criteria
+                task_criteria = read_task_criteria(message)
+                criteria_scope = 'current_request'
+                if not task_criteria.preferences and turn_workspace.purpose in (
+                        'followup', 'elaboration', 'correction', 'continuation', 'provide_details'):
+                    task_criteria = read_task_criteria(turn_workspace.anchor)
+                    criteria_scope = 'referenced_request'
+                if criteria_guidance := task_criteria.guidance():
+                    system_prompt += criteria_guidance
+                    turn_decision['task_criteria'] = {
+                        'scope': criteria_scope,
+                        'requirements': len(task_criteria.requirements),
+                        'preferences': len(task_criteria.preferences),
+                    }
+                if turn_workspace.purpose != 'reaction' or not chat_signals.reaction:
+                    system_prompt += turn_workspace.instruction(user_prompt=model_message)
+                if not voice_delivery and contract is None and (interpretation := chat_signals.interpretation()):
+                    system_prompt += '\n' + interpretation
+                if emoji_limit is not None:
+                    system_prompt += f'\nEmoji nella risposta: esattamente {emoji_limit}.'
+                    if sentence_limit:
+                        system_prompt += (f' Frasi: esattamente {sentence_limit}, senza preambolo. '
+                                          'Rivolgiti alla persona. Se ha raccontato qualcosa che ha fatto, la sua azione resta sua.')
                 thinking_prefix = '<think>\n'
                 full_prompt = (
                     f"<|im_start|>system\n{system_prompt}\n\n"
-                    f"CONTEXT:\n{condensed_context}<|im_end|>\n"
+                    f"CONTEXT:\n{condensed_context}\n{legacy_optional}<|im_end|>\n"
                     f"{conversation_history_str}\n"
                     f"<|im_start|>user\n{safe_message}<|im_end|>\n"
                     f"<|im_start|>assistant\n"
@@ -3018,11 +3116,15 @@ class ALLMACore:
 
                 # Controlled diagnostics can lower budgets, never bypass thermal caps.
                 from allma_model.utils.model_comparison import diagnostic_budgets
-                current_max_tokens, selected_thought_budget = diagnostic_budgets(
+                current_max_tokens, _ = diagnostic_budgets(
                     context, message, complexity_level, current_max_tokens)
                 if (dialogue_task is not None and dialogue_task.kind == 'answer_checkin'
                         and 'benchmark_seed' not in (context or {})):
                     current_max_tokens = min(current_max_tokens, 96 if dialogue_task.direct else 192)
+                if voice_delivery:
+                    from allma_model.utils.voice_response import voice_token_limit
+                    current_max_tokens = voice_token_limit(current_max_tokens, complexity_level)
+                _, selected_thought_budget = diagnostic_budgets(context, message, complexity_level, current_max_tokens)
                 if current_max_tokens <= 256:
                     system_prompt += '\n' + brief_answer_instruction(message)
                 prepared_chat = None
@@ -3031,12 +3133,38 @@ class ALLMACore:
                 isolated_synthetic = (getattr(self, '_capture_synthetic_candidates', False) is True
                                       and str(user_id).startswith('BENCHMARK_'))
                 closure_comparison = diagnostic_closure_requested(context, isolated_synthetic=isolated_synthetic)
-                direct_task = bool(dialogue_task) and getattr(dialogue_task,'direct',True) and not closure_comparison
-                if callable(getattr(type(self._llm), 'prepare_chat', None)):
-                    prepared_chat = self._llm.prepare_chat(
-                        [{'role':'system','content':system_prompt+'\n\nCONTEXT:\n'+condensed_context}]
-                        + native_history + [{'role':'user','content':model_message}], current_max_tokens,
-                        **({'reasoning': False} if direct_task else {}))
+                direct_task = (bool(chat_signals.reaction) or (scoped_chat_format and not goal_context)
+                               or bool(dialogue_task and getattr(dialogue_task, 'direct', True)))
+                direct_task = direct_task and not closure_comparison
+                working_chat = callable(getattr(type(self._llm), 'prepare_working_chat', None))
+                omitted_context = ()
+                protect_latest = turn_workspace.purpose in (
+                    'followup', 'elaboration', 'reciprocal', 'correction', 'confirmation', 'provide_details', 'reaction')
+                native_mode = {'reasoning': False} if direct_task else {}
+                if working_chat or callable(getattr(type(self._llm), 'prepare_chat', None)):
+                    from allma_model.llm.model_binding import ContextWindowExceeded
+                    required_system = system_prompt + '\n\nCONTEXT:\n' + condensed_context
+                    messages = [{'role': 'system', 'content': required_system}] + native_history + [
+                        {'role': 'user', 'content': model_message}]
+                    try:
+                        if working_chat:
+                            prepared_chat = self._llm.prepare_working_chat(messages, current_max_tokens,
+                                optional_context=optional_blocks, protect_latest=protect_latest, **native_mode)
+                            omitted_context = prepared_chat.omitted_context
+                        else:
+                            messages[0]['content'] += '\n' + legacy_optional
+                            prepared_chat = self._llm.prepare_chat(messages, current_max_tokens, **native_mode)
+                    except ContextWindowExceeded:
+                        check_cancelled(cancel_event)
+                        metadata = {
+                            'is_valid': False, 'user_id': user_id, 'identity_policy': POLICY_VERSION,
+                            'source': 'context_limit',
+                            'generation': {'status': 'context_limit', 'llm_used': False},
+                        }
+                        self.brain_activity.call('storage', self.conversational_memory.store_message,
+                            conversation_id, '', metadata, 'assistant', user_id)
+                        return ProcessedResponse(content='', is_valid=False, confidence=0.0,
+                            emotion=emotional_state.primary_emotion, topics=[topic], metadata=metadata)
                     if dialogue_task:
                         turn_decision['task_reasoning_mode'] = ('direct' if direct_task else
                             'diagnostic_override' if closure_comparison else 'reasoned')
@@ -3050,10 +3178,6 @@ class ALLMACore:
                 if not prepared_chat and current_max_tokens <= 256:
                     full_prompt = full_prompt.replace('<|im_start|>system\n', '<|im_start|>system\n'+brief_answer_instruction(message)+'\n', 1)
                 from allma_model.utils.thinking_stream import ThinkingStream
-                if voice_delivery:
-                    from allma_model.utils.voice_response import voice_token_limit
-                    current_max_tokens = voice_token_limit(current_max_tokens, complexity_level)
-                _, selected_thought_budget = diagnostic_budgets(context, message, complexity_level, current_max_tokens)
                 from allma_model.utils.model_comparison import diagnostic_reasoning_mode
                 closure_mode = diagnostic_reasoning_mode(context, isolated_synthetic=(
                     getattr(self, '_capture_synthetic_candidates', False) is True
@@ -3065,40 +3189,49 @@ class ALLMACore:
                 from allma_model.utils.answer_stream import AnswerStream
                 delivery_mode, delivery_reason = self.message_delivery.choose(user_id, message, voice=voice_delivery)
                 from allma_model.utils.output_contract import requested_contract, valid_contract, borrowed_user_experience, requested_sentence_count, valid_sentence_count, sentence_count
-                answer_contract = requested_contract(message)
-                sentence_limit = requested_sentence_count(message)
+                answer_contract = contract
                 if dialogue_task:
                     delivery_mode, delivery_reason = 'complete', 'task_completion_validation'
                 if continuity.responding_to_checkin:
                     delivery_mode, delivery_reason = 'complete', 'answered_checkin_validation'
                 if sentence_limit:
                     delivery_mode, delivery_reason = 'complete', 'sentence_count_validation'
+                if word_limit is not None:
+                    delivery_mode, delivery_reason = 'complete', 'word_count_validation'
                 if answer_contract:
                     delivery_mode, delivery_reason = 'complete', 'explicit_output_contract'
+                if emoji_limit is not None and not (sentence_limit or word_limit):
+                    delivery_mode, delivery_reason = 'complete', 'emoji_count_validation'
                 if turn_workspace.hold_delivery or continuity.avoid_reuse:
                     delivery_mode = 'complete'
                     delivery_reason = ('answered_checkin_validation' if turn_workspace.purpose == 'checkin_answer'
                                        else 'turn_review_before_delivery')
                 first_answer_ms = None
+                first_model_answer_ms = None
                 import time
                 generation_started = time.perf_counter()
 
                 def emit_answer(event):
-                    nonlocal first_answer_ms
+                    nonlocal first_answer_ms, delivered_tail
                     check_cancelled(cancel_event)
                     if event['content'].strip() and first_answer_ms is None:
                         first_answer_ms = (time.perf_counter() - generation_started) * 1000
                     stream_callback(event)
+                    delivered_tail = (delivered_tail + event["content"])[-650:]
 
                 answer_stream = AnswerStream(message, emit_answer, continuity=continuity)
 
                 def emit_events(events):
+                    nonlocal first_model_answer_ms
                     if stream_callback:
                         for event in events:
                             if event['type'] == 'thought':
                                 stream_callback(event)
-                            elif delivery_mode == 'progressive':
-                                answer_stream.feed(event['content'])
+                            else:
+                                if first_model_answer_ms is None and event['content'].strip():
+                                    first_model_answer_ms = (time.perf_counter() - generation_started) * 1000
+                                if delivery_mode == 'progressive':
+                                    answer_stream.feed(event['content'])
 
                 def answer_stream_adapter(token):
                     if closure_mode == 'natural':
@@ -3247,14 +3380,23 @@ class ALLMACore:
                         'dialogue_repetition': continuity.duplicate(text),
                         'unbacked_source_claim': unbacked_source_claim(text),
                         'subject_mismatch': (borrowed_user_experience(text, message)
+                            or bool(chat_signals.reaction and turn_workspace.anchor
+                                    and borrowed_user_experience(text, turn_workspace.anchor))
                             or bool(dialogue_task is not None and dialogue_task.kind == 'answer_checkin'
                                     and dialogue_task.borrowed_state(text))),
-                        'instruction_echo': bool(dialogue_task and dialogue_task.output_issue(text)),
+                        'instruction_echo': (chat_signals.commentary(text)
+                            or bool(dialogue_task and dialogue_task.output_issue(text))),
                         'format_mismatch': bool(text) and (not valid_contract(text, answer_contract)
-                            or not valid_sentence_count(text, sentence_limit)),
+                            or not valid_sentence_count(text, sentence_limit)
+                            or (emoji_limit is not None and emoji_count(text) != emoji_limit)
+                            or (word_limit is not None and (word_count(text) > word_limit
+                                or stopped in ('length', 'max_tokens')))),
+                        'resume_constraint_conflict': turn_workspace.contradicts_resume(text),
                         'identity_conflict': identity_conflict(text),
                         'unsupported_personal_claim': unsupported_personal_claim(text, message),
                     }
+                    if text and not checks['resume_constraint_conflict']:
+                        checks['resume_constraint_missing'] = turn_workspace.omits_corrected_role(text)
                     if turn_workspace.purpose == 'elaboration' and not continuity.allow_repeat:
                         from allma_model.utils.contribution_review import novelty
                         checks['insufficient_progress'] = novelty(text,turn_workspace.previous)['status']=='no_demonstrated_progress'
@@ -3293,13 +3435,20 @@ class ALLMACore:
                     self.brain_activity.emit('model', 'running')
                     try:
                         repair_budget = min(current_max_tokens, 256)
+                        repair_context = condensed_context if working_chat else condensed_context + '\n' + legacy_optional
                         repair_messages = turn_workspace.repair_messages(system_prompt,
-                            condensed_context, native_history, ', '.join(review_issues),
-                            current_request=model_message if dialogue_task is not None else None)
+                            repair_context, native_history, ', '.join(review_issues),
+                            current_request=model_message if dialogue_task is not None or attributed_chat else None,
+                            candidate=response_text)
                         repair_chat = None
-                        if callable(getattr(type(self._llm), 'prepare_chat', None)):
-                            repair_chat = self._llm.prepare_chat(repair_messages, repair_budget,
-                                **({'reasoning':False} if direct_task else {}))
+                        if working_chat:
+                            retained_blocks = [(key, text) for key, text in optional_blocks
+                                               if key not in prepared_chat.omitted_context]
+                            repair_chat = self._llm.prepare_working_chat(repair_messages, repair_budget,
+                                optional_context=retained_blocks, protect_latest=protect_latest, **native_mode)
+                            repair_prompt = repair_chat.prompt
+                        elif callable(getattr(type(self._llm), 'prepare_chat', None)):
+                            repair_chat = self._llm.prepare_chat(repair_messages, repair_budget, **native_mode)
                             repair_prompt = repair_chat.prompt
                         else:
                             repair_prompt = ''.join('<|im_start|>' + row['role'] + '\n'
@@ -3333,6 +3482,11 @@ class ALLMACore:
                                 pre_dialogue_answer = revised
                                 struct_violations = revised_violations
                                 lg = dict(revised_meta)
+                                if repair_chat is not None:
+                                    prepared_chat = repair_chat
+                                    full_prompt = repair_prompt
+                                    if working_chat:
+                                        omitted_context += repair_chat.omitted_context
                                 lg['request_id'] = gen_id
                                 finish_reason = lg.get('finish_reason')
                                 review_issues = []
@@ -3360,7 +3514,8 @@ class ALLMACore:
                 repetition_rejected = 'repetition' in review_issues
                 dialogue_rejected = bool({'dialogue_repetition','insufficient_progress'} & set(review_issues))
                 source_rejected = 'unbacked_source_claim' in review_issues
-                subject_rejected = 'subject_mismatch' in review_issues
+                subject_rejected = bool({'subject_mismatch', 'resume_constraint_conflict',
+                                         'resume_constraint_missing'} & set(review_issues))
                 task_issue = 'instruction_echo' if 'instruction_echo' in review_issues else None
                 format_rejected = 'format_mismatch' in review_issues
                 generated_sentence_count = sentence_count(response_text) if sentence_limit else None
@@ -3486,19 +3641,37 @@ class ALLMACore:
                             shared_token_budget=current_max_tokens)
 
                 if prepared_chat:
+                    if working_chat:
+                        response.metadata['generation']['working_context'] = {
+                            'prompt_tokens': prepared_chat.prompt_tokens,
+                            'prompt_limit': prepared_chat.prompt_limit,
+                            'omitted_context': list(omitted_context),
+                            'protected_recent_exchange': protect_latest and bool(native_history),
+                        }
+                        if 'volition_style' in optional_context:
+                            expression['volition_guidance_received'] = 'volition_style' not in omitted_context
                     response.metadata['generation']['native_architecture'] = self._llm.binding.architecture
                     response.metadata['generation']['native_template'] = True
                     response.metadata['generation']['reasoning_supported'] = prepared_chat.reasoning
                     response.metadata['generation']['history_turns_removed'] = prepared_chat.history_removed
                 response.metadata['generation']['requested_sentence_count'] = sentence_limit
                 response.metadata['generation']['observed_sentence_count'] = generated_sentence_count
+                if emoji_limit is not None:
+                    response.metadata['generation']['requested_emoji_count'] = emoji_limit
+                    response.metadata['generation']['observed_emoji_count'] = emoji_count(response_text)
+                if word_limit is not None:
+                    response.metadata['generation']['requested_word_limit'] = word_limit
+                    response.metadata['generation']['observed_word_count'] = word_count(response_text)
                 response.metadata['generation']['delivery_mode'] = delivery_mode
                 response.metadata['generation']['delivery_reason'] = delivery_reason
                 response.metadata['generation']['first_answer_ms'] = first_answer_ms
+                response.metadata['generation']['first_model_answer_ms'] = first_model_answer_ms
                 self.brain_activity.emit('validation', 'completed' if response.is_valid else 'failed')
                 response.metadata['generation']['status'] = (failure_status if 'failure_status' in locals()
                     else identity_failure if identity_rejected
                     else 'truncated_answer' if finish_reason in ('length', 'max_tokens') else 'completed')
+                if response.metadata['generation']['status'] == 'truncated_answer':
+                    response.metadata['resume_request'] = resume_request
             # --- FALLBACK DI SICUREZZA SE IL BLOCCO LLM E STATO SALTATO ---
             if 'response' not in locals():
                 logging.error("[ALLMACore] CRITICAL: LLM pipeline è stata bypassata completamente (es._llm missing). Fallback.")
@@ -3673,6 +3846,14 @@ class ALLMACore:
             return processed_response
 
         except GenerationCancelled:
+            if resume_request:
+                try:
+                    self.conversational_memory.store_message(
+                        conversation_id, "", {"source": "interrupted_turn", "is_valid": False,
+                        "generation": {"status": "cancelled"}, "resume_request": resume_request,
+                        "delivered_tail": delivered_tail}, "assistant", user_id)
+                except Exception:
+                    logging.exception("Unable to save interrupted turn")
             raise
         except Exception as e:
             logging.error(f"Errore nel processamento del messaggio: {e}")

@@ -161,8 +161,9 @@ const end=chat.indexOf('\n};',begin)+4;
 function finalScroll(top,request=1){
     const container={scrollHeight:1000,scrollTop:top,clientHeight:400};
     const ctx={window:{updateVoiceAnswer(){}},activeRequestId:1,
-        currentStreamBubble:{content:{closest(){}},timerFrozen:true},chatContainer:container,
+        currentStreamBubble:{content:{closest(){}},timerFrozen:true,timing:{}},chatContainer:container,
         thoughtBuffer:'',responseBuffer:'preview',isBackendFinished:false,timerInterval:null,streamStartTime:0,
+        performance:{now:()=>1},recordAnswerFrame(){},lastChatDelivery:null,
         renderSafeMarkdown(){container.scrollHeight=1800;},attachPlanReview(){},
         finishStreamUI(){container.scrollHeight+=40;},scrollToBottom(){container.scrollTop=container.scrollHeight;}};
     vm.createContext(ctx);vm.runInContext(chat.slice(begin,end),ctx);ctx.window.endStream('Testo completo',request);

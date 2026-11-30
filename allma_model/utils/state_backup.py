@@ -259,13 +259,22 @@ class StateBackups:
 
     def _signature(self):
         result={}
-        learning=self.root/'incremental_cache/knowledge_states.db'
-        marker=Path(str(learning)+'.init.lock')
-        if not learning.exists() and marker.is_file() and marker.stat().st_size:
-            raise BackupError('Archivio di apprendimento mancante dopo la migrazione; ripristina una copia verificata')
+        migrated = {
+            'allma_memory.json': ('conversation_history.db', 'Archivio della cronologia'),
+            'answer_recall.json': ('answer_recall.db', 'Archivio delle risposte apprese'),
+            'incremental_cache/knowledge_states.json': ('incremental_cache/knowledge_states.db', 'Archivio di apprendimento'),
+        }
+        obsolete = set()
+        for legacy, (name, label) in migrated.items():
+            database = self.root/name
+            marker = Path(str(database)+'.init.lock')
+            if database.exists():
+                obsolete.add(legacy)
+            elif marker.is_file() and marker.stat().st_size:
+                raise BackupError(f'{label} mancante dopo la migrazione; ripristina una copia verificata')
         for name in self.allowed:
-            if name=='incremental_cache/knowledge_states.json' and learning.exists():
-                continue  # Immutable migration source is not a current learning archive.
+            if name in obsolete:
+                continue  # Preserve the source on disk; back up the current database.
             path=self.root/name
             if not path.is_file():continue
             if any(parent.is_symlink() for parent in (path,*path.parents) if parent!=self.root.parent):

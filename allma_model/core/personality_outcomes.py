@@ -13,6 +13,10 @@ LIMIT = 128
 WEAK_LIMIT = 32
 STRONG_LIMIT = LIMIT-WEAK_LIMIT
 _HASH = re.compile(r'[a-f0-9]{64}')
+_EXPLANATION = re.compile(
+    r'\b(?:spiega\w*|perch[eé]|come (?:funziona|si forma)|cosa significa|'
+    r'explain|why|how (?:does|do)|what does .{1,70} mean|'
+    r'explica\w*|por qu[eé]|c[oó]mo (?:funciona|se forma)|qu[eé] significa)\b', re.I)
 
 
 def digest(value):
@@ -60,7 +64,7 @@ def context_for(message,emotional_state=None):
     emotion=str(getattr(emotion,'value',emotion)).casefold()
     if unit_number(read('confidence',0),0)>=.6 and emotion in ('sadness','fear','anger','grief','shame','anxiety'):
         return 'support'
-    if re.search(r'\b(?:spiega\w*|perché|come funziona|cosa significa)\b',message,re.I):
+    if _EXPLANATION.search(message):
         return 'explanation'
     return 'general'
 
@@ -145,8 +149,8 @@ def evolve(state,user_id,event_id,text,receipt):
     record.update(signal)
     if previous==record:return state,{'status':'duplicate_feedback'}
     candidate=copy.deepcopy(state)
-    profile=candidate['profiles'].setdefault(user_id,{'declared':{},'tendencies':{},'events':[],
-                                                    'revision':0,'observations':0})
+    from .personality_development import empty_profile
+    profile=candidate['profiles'].setdefault(user_id,empty_profile())
     kept=[r for r in records if (r['response'],r['axis'])!=key
           and not (signal['kind']=='explicit_style' and r['response']==receipt['response'] and r['kind']=='weak_ack')]
     # Courtesy has a separate quota; it cannot evict significant experiences.

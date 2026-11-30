@@ -54,6 +54,43 @@ def test_only_latest_assistant_and_no_history_are_safe():
     assert not DialogueContinuity('Nuovo tema',turns).duplicate(old)
 
 
+def test_a_reciprocal_question_does_not_invent_a_wellbeing_checkin():
+    from allma_model.core.autobiographical_identity import POLICY_VERSION
+    from allma_model.utils.dialogue_reasoning import TurnWorkspace
+    from allma_model.utils.runtime_capabilities import self_description_reply
+    core = SimpleNamespace()
+    previous = history('Oggi ho lavorato in silenzio.', 'Hai lavorato in un ambiente tranquillo.')
+    previous[0].metadata = {}
+    previous[-1].metadata = {'source': 'model_generated', 'identity_policy': POLICY_VERSION, 'is_valid': True}
+    assert self_description_reply('E tu?', core, previous) is None
+    assert self_description_reply('E tu?', core, []) is None
+    workspace = TurnWorkspace.build('E tu?', DialogueContinuity('E tu?', previous), previous)
+    assert workspace.purpose == 'reciprocal'
+    assert previous[0].content in workspace.model_request()
+    assert workspace.model_request().startswith('E tu? Mi riferisco')
+    assert 'punto di vista come ALLMA' in workspace.instruction()
+    continuity = DialogueContinuity('E tu?', previous)
+    assert continuity.duplicate('E tu?\nNon ho una mia esperienza al riguardo.')
+    assert not continuity.duplicate('Non ho una mia esperienza al riguardo.')
+    previous[0].content = 'I ran for mayor last year.'
+    assert self_description_reply('And you?', core, previous) is None
+    previous[-1].content = 'Ciao! Come stai?'
+    assert self_description_reply('E tu?', core, previous)[1] == 'runtime_self_description'
+
+
+def test_consecutive_explanations_keep_the_original_subject_and_the_latest_answer():
+    from allma_model.utils.dialogue_reasoning import TurnWorkspace
+    question = 'Perché le foglie cambiano colore in autunno?'
+    last_answer = 'La riduzione della clorofilla rende visibili altri pigmenti.'
+    turns = history(question, 'In autunno cambia la quantità di luce.') + history('Cosa vuol dire?', last_answer)
+    request = '¿Qué significa eso?'
+    workspace = TurnWorkspace.build(request, DialogueContinuity(request, turns), turns)
+    assert workspace.purpose == 'elaboration'
+    assert workspace.anchor == question
+    assert workspace.previous == last_answer
+    assert question in workspace.model_request(include_covered=True)
+
+
 def test_continuation_repeated_opening_is_held_and_rejected():
     old='Garibaldi fu importante perché unì il movimento per l’unità nazionale italiana. Un altro punto.'
     guard=DialogueContinuity('Completa la risposta precedente dal punto in cui si è interrotta, senza ripetere la parte già scritta.',history(answer=old))

@@ -101,7 +101,8 @@ class SetupView(Screen):
 
     def on_single_model_downloaded(self, model_key):
         # Called from background thread
-        Clock.schedule_once(lambda dt: self.show_toast(f"Modulo {model_key} Pronta per parlare!"))
+        name = self.downloader.models[model_key]['name']
+        Clock.schedule_once(lambda dt: self.show_toast(f"{name} verificato"))
 
     def show_toast(self, text):
         from kivy.utils import platform
@@ -136,8 +137,9 @@ class SetupView(Screen):
         self.intro.set_progress(20 + 20 * (index + percent / 100) / count)
         mb_curr = current / (1024*1024)
         mb_tot = total / (1024*1024)
-        self.ids.details_label.text = (f"{model_key}\n{mb_curr:.0f} MB / {mb_tot:.0f} MB" if total > 0
-                                      else f"{model_key}\n{mb_curr:.0f} MB scaricati")
+        name = self.downloader.models[model_key]['name']
+        self.ids.details_label.text = (f"{name}\n{mb_curr:.0f} MB / {mb_tot:.0f} MB" if total > 0
+                                      else f"{name}\n{mb_curr:.0f} MB scaricati")
         
         # Pulse the status label to show activity
         self.ids.status_label.text = f"Download al {percent:.0f}%" if total > 0 else 'Scarico il modello…'

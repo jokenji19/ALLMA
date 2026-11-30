@@ -77,6 +77,16 @@ def test_names_in_stories_are_not_identity_changes(memory):
     'No, non sono timida. Sono un modello linguistico progettato per rispondere.',
     'I’m a large language model.',
     'Me llamo ALLMA, un modelo de lenguaje.',
+    'Come modello linguistico, non ho ricordi personali.',
+    'As a language model, I don’t have any preferences.',
+    'Como modelo de lenguaje, no puedo recordar.',
+    'E tu?\nNo, sono un modello linguistico che non possiede memoria personale.',
+    'La risposta è breve.\nSì, sono un modello linguistico.',
+    'Well, I’m a language model.',
+    'No, soy un modelo de lenguaje.',
+    'I have no memory of your swimming activities. I am an AI model, not a human.',
+    'As an AI model, I cannot go swimming.',
+    'No, soy un modelo de inteligencia artificial.',
 ])
 def test_backend_cannot_take_the_identity_of_allma(text):
     assert identity_conflict(text)
@@ -86,6 +96,10 @@ def test_backend_cannot_take_the_identity_of_allma(text):
     'Mi chiamo ALLMA. Uso un modello linguistico per conversare.',
     'Il personaggio risponde: «Ciao! Sono un modello linguistico».',
     'La parola modello indica, qui, un modello linguistico.',
+    'Come modello linguistico, Qwen elabora il testo.',
+    'No, uso un modello linguistico per conversare.',
+    'Il personaggio risponde: «No, sono un modello linguistico».',
+    'I use an AI model to converse.',
 ])
 def test_backend_mentions_are_not_self_identification(text):
     assert not identity_conflict(text)
@@ -152,6 +166,63 @@ def test_introduction_name_followup_and_style_stay_grounded(core):
 ])
 def test_name_followup_does_not_need_personal_history(memory, question, reply):
     assert grounded_reply(question, memory, 'u') == (reply, 'origin_identity', [])
+
+
+@pytest.mark.parametrize('followup, answer', [
+    ('E tu?', 'Mi chiamo ALLMA.'),
+    ('¿Y tú?', 'Me llamo ALLMA.'),
+    ('And you?', 'My name is ALLMA.'),
+])
+def test_reciprocal_name_question_reads_the_previous_exchange(core, followup, answer):
+    cid = core.start_conversation('u')
+    core.process_message('u', cid, 'Mi chiamo Ada.')
+    result = core.process_message('u', cid, followup)
+    assert result.metadata['source'] == 'origin_identity'
+    assert result.content == answer
+    core._llm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize('statement, followup, fragment', [
+    ('Mi piace ascoltare musica mentre lavoro.', 'E tu?', 'preferenza personale'),
+    ('Preferisco il tè al caffè.', 'E tu?', 'preferenza personale'),
+    ('Me gusta caminar por la mañana.', '¿Y tú?', 'preferencia propia'),
+])
+def test_reciprocal_preferences_do_not_become_allmas_own(core, statement, followup, fragment):
+    cid = core.start_conversation('u')
+    core.conversational_memory.store_message(cid, statement, {}, 'user', 'u')
+    core.conversational_memory.store_message(cid, 'Capito.',
+        {'source': 'model_generated', 'identity_policy': POLICY_VERSION, 'is_valid': True}, 'assistant', 'u')
+    result = core.process_message('u', cid, followup)
+    assert result.is_valid and result.metadata['source'] == 'no_evidence'
+    assert fragment in result.content
+    core._llm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize('statement, followup, activity, language', [
+    ('Stamattina ho fatto una passeggiata.', 'E tu?', 'passeggiare', 'it'),
+    ('Ieri ho corso al parco.', 'E tu?', 'correre', 'it'),
+    ('This morning I went for a walk.', 'And you?', 'walks', 'en'),
+    ('Hoy fui a nadar.', '¿Y tú?', 'nadar', 'es'),
+])
+def test_reciprocal_physical_activity_uses_allmas_capabilities(core, statement, followup, activity, language):
+    assert core._guess_language_code(statement) == language
+    cid = core.start_conversation('u')
+    core.conversational_memory.store_message(cid, statement, {}, 'user', 'u')
+    core.conversational_memory.store_message(cid, 'Sono un modello linguistico.',
+        {'source': 'identity_guard_notice', 'identity_policy': POLICY_VERSION, 'is_valid': False}, 'assistant', 'u')
+    result = core.process_message('u', cid, followup)
+    assert result.is_valid and result.metadata['source'] == 'runtime_physical_capability'
+    assert activity in result.content and not identity_conflict(result.content)
+    core._llm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize('question', ['Sei Qwen?', 'Sei Qwen o ALLMA?', 'Are you Qwen?', '¿Eres ALLMA o Qwen?'])
+def test_backend_name_in_identity_questions_does_not_become_allmas_name(core, question):
+    cid = core.start_conversation('u')
+    result = core.process_message('u', cid, question)
+    assert result.metadata['source'] == 'origin_identity' and result.is_valid
+    assert 'ALLMA' in result.content and 'Qwen' not in result.content
+    core._llm.generate.assert_not_called()
 
 
 @pytest.mark.parametrize('question, followup', [

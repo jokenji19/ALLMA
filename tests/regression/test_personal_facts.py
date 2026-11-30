@@ -97,6 +97,35 @@ def test_real_archive_reload_ownership_role_validity_and_independent_fields(tmp_
     assert grounded_reply('Come ti chiami?',again,'u')[0] == 'Mi chiamo ALLMA.'
 
 
+def test_cached_personal_projection_advances_only_from_durable_owned_events(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from allma_model.utils.persistence import StateRecoveryRequired
+
+    memory = ConversationalMemory(storage_dir=str(tmp_path), incremental=True)
+    memory.store_message('old','Mi chiamo Ada.',{},'user','u')
+    first = memory.personal_facts('u')
+    read = Mock(wraps=memory.messages._row)
+    monkeypatch.setattr(memory.messages,'_row',read)
+    memory.store_message('foreign','Mi chiamo Elena.',{},'user','other')
+    memory.store_message('old','Rettifico: mi chiamo Anna.',{},'user','u')
+    assert memory.personal_facts('u').data()['name']['values'] == ['Anna']
+    assert first.data()['name']['values'] == ['Ada']
+    assert 'Anna' in grounded_reply('Come mi chiamo?',memory,'u')[0]
+    read.assert_not_called()
+
+    last = memory.messages[-1]
+    last.content = 'Non usare più il mio nome.'
+    assert memory.personal_facts('u').data()['name']['status'] == 'revoked'
+    memory.save_memory()
+    assert memory.personal_facts('u').data()['name']['status'] == 'revoked'
+    other_writer = ConversationalMemory(storage_dir=str(tmp_path), incremental=True)
+    other_writer.store_message('old','Ora mi chiamo Lea.',{},'user','u')
+    with pytest.raises(StateRecoveryRequired):
+        memory.personal_facts('u')
+    assert memory.load_memory()
+    assert memory.personal_facts('u').data()['name']['values'] == ['Lea']
+
+
 @pytest.mark.parametrize('question', ['Ti ricordi il mio nome?', 'Ricordi come mi chiamo?',
     'Mi puoi ricordare come mi chiamo?', 'Per favore, dimmi il mio nome.'])
 def test_name_paraphrases_share_revocation_policy(question):

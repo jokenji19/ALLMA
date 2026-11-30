@@ -41,6 +41,7 @@ function prepareConversation() {
 function setChatBusy(busy) {
     chatBusy = busy;
     if (window.brainView) window.brainView.setBusy(busy);
+    window.identity3d?.setThinking(busy && !newChatPending);
     messageInput.disabled = busy;
     document.getElementById('chat-status').textContent = busy ? (newChatPending ? 'Nuova conversazione…' : 'Sto rispondendo…') : '';
     updateComposer();
@@ -419,6 +420,59 @@ let isBackendFinished = true;
 // No artificial typing delay and no polling while the model is silent.
 let thoughtBuffer = "";
 let lastStreamRender = 0;
+let lastChatDelivery = null;
+
+function recordAnswerFrame(bubble, final = false) {
+    const timing = bubble.timing;
+    const field = final ? 'completeFrameMs' : 'firstFrameMs';
+    if (document.hidden || !bubble.content.isConnected || !bubble.content.textContent.trim()) return;
+    // The second callback follows the frame in which the DOM update can paint.
+    requestAnimationFrame(() => {
+        const previousFrame = performance.now();
+        requestAnimationFrame(() => {
+            if (document.hidden || !bubble.content.isConnected || !bubble.content.textContent.trim()) return;
+            if (timing[field] === null) timing[field] = performance.now() - timing.started;
+            if (!final && timing.completed !== null && timing.completed <= previousFrame) {
+                timing.progressiveFrame = false;
+            } else if (!final && timing.progressiveFrame === null) {
+                timing.progressiveFrame = true;
+            }
+        });
+    });
+}
+
+const benchmarkDelivery = new Map();
+let benchmarkAnswer = null;
+window.resetBenchmarkDelivery = function () {
+    benchmarkDelivery.clear();
+    benchmarkAnswer = null;
+};
+window.renderBenchmarkDelivery = function (id, phase, text) {
+    const overlay = window.benchmarkUI?.overlay;
+    if (!overlay) return;
+    if (phase === 'begin') {
+        if (!benchmarkAnswer?.content.isConnected) {
+            const content = document.createElement('div');
+            content.style.cssText = 'font-size:14px;max-height:8em;overflow:auto;overflow-wrap:anywhere';
+            overlay.appendChild(content);
+            benchmarkAnswer = {content};
+        }
+        benchmarkAnswer.content.textContent = '';
+        benchmarkAnswer.id = id;
+        benchmarkAnswer.timing = {started: performance.now(), firstRender: false,
+            firstFrameMs: null, completeFrameMs: null, completed: null, progressiveFrame: null};
+        benchmarkDelivery.set(id, benchmarkAnswer.timing);
+        return;
+    }
+    if (benchmarkAnswer?.id !== id) return;
+    renderSafeMarkdown(benchmarkAnswer.content, text);
+    if (phase === 'finish') benchmarkAnswer.timing.completed = performance.now();
+    if (!benchmarkAnswer.timing.firstRender && benchmarkAnswer.content.textContent.trim()) {
+        benchmarkAnswer.timing.firstRender = true;
+        recordAnswerFrame(benchmarkAnswer);
+    }
+    if (phase === 'finish') recordAnswerFrame(benchmarkAnswer, true);
+};
 
 function scheduleStreamRender() {
     if (drainTimer || document.hidden || !currentStreamBubble) return;
@@ -428,6 +482,7 @@ function scheduleStreamRender() {
 }
 
 function drainBuffer() {
+    if (drainTimer) clearTimeout(drainTimer);
     drainTimer = null;
     isDraining = false;
     if (!currentStreamBubble || !currentStreamBubble.content || document.hidden) return;
@@ -441,6 +496,10 @@ function drainBuffer() {
         currentStreamBubble.rawFullText = (currentStreamBubble.rawFullText || "") + responseBuffer;
         responseBuffer = "";
         renderSafeMarkdown(currentStreamBubble.content, currentStreamBubble.rawFullText);
+        if (!currentStreamBubble.timing.firstRender && currentStreamBubble.content.textContent.trim()) {
+            currentStreamBubble.timing.firstRender = true;
+            recordAnswerFrame(currentStreamBubble);
+        }
     }
     if (changed) {
         lastStreamRender = performance.now();
@@ -1576,7 +1635,9 @@ window.startStream = function (requestId = null) {
         reasoningContainer: reasoningContainer,
         timer: timerDiv,
         dotsCleared: false,
-        timerFrozen: false
+        timerFrozen: false,
+        timing: {started: performance.now(), firstRender: false, firstFrameMs: null,
+            completeFrameMs: null, completed: null, progressiveFrame: null}
     };
 
     streamStartTime = Date.now();
@@ -1632,7 +1693,11 @@ window.streamChunk = function (text, isThought, requestId = null) {
         }
 
         responseBuffer += text;
-        scheduleStreamRender();
+        if (!currentStreamBubble.timing.firstRender && responseBuffer.trim() && !document.hidden) {
+            drainBuffer();
+        } else {
+            scheduleStreamRender();
+        }
     }
 };
 
@@ -1656,7 +1721,7 @@ function attachUnresolvedTurn(wrapper, origin = null) {
     label.textContent = origin?.kind === 'incomplete' && typeof origin.label === 'string'
         ? origin.label.slice(0, 120) : 'Risposta non completata';
     if (origin?.kind === 'incomplete' && typeof origin.detail === 'string') label.title = origin.detail.slice(0, 600);
-    if (origin?.label === 'Ricerca senza riscontro' && label.title) {
+    if ((origin?.label === 'Ricerca senza riscontro' || origin?.reason === 'context_limit') && label.title) {
         const detail = document.createElement('p');
         detail.className = 'turn-source-status';
         detail.textContent = label.title;
@@ -1673,23 +1738,24 @@ function attachUnresolvedTurn(wrapper, origin = null) {
     state.prepend(label); state.append(edit); wrapper.appendChild(state);
 }
 
-function attachCompletionAction(wrapper, requestId) {
+function attachCompletionAction(wrapper, requestId, cancelled = false) {
     if (!wrapper.querySelector('.message-completion')) {
         const notice = document.createElement('div'); notice.className = 'message-completion';
-        const label = document.createElement('span'); label.textContent = 'Risposta interrotta al limite di elaborazione.';
+        const label = document.createElement('span');
+        label.textContent = cancelled ? 'Risposta interrotta' : 'Risposta interrotta al limite di elaborazione.';
         const button = document.createElement('button'); button.type = 'button';
         button.className = 'message-continue'; button.textContent = 'Continua';
         button.addEventListener('click', () => {
             if (chatBusy || newChatPending || (requestId !== null && requestId !== lastRequestId)) return;
             if (messageInput.value.trim()) { window.chatNotice('Conserva o invia prima il messaggio che stai scrivendo.'); return; }
-            messageInput.value = 'Completa la risposta precedente dal punto in cui si è interrotta, senza ripetere la parte già scritta.';
+            messageInput.value = cancelled ? 'Continua' : 'Completa la risposta precedente dal punto in cui si è interrotta, senza ripetere la parte già scritta.';
             sendMessage();
         });
         notice.append(label, button); wrapper.appendChild(notice);
     }
 }
 
-window.endStream = function (finalContent, requestId = null, status = null, planReview = null, origin = null) {
+window.endStream = function (finalContent, requestId = null, status = null, planReview = null, origin = null, generationTiming = null) {
     if (requestId !== null && requestId !== activeRequestId) return;
     const followFinal = !!currentStreamBubble && chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight < 140;
     window.updateVoiceAnswer(finalContent);
@@ -1699,14 +1765,23 @@ window.endStream = function (finalContent, requestId = null, status = null, plan
         thoughtBuffer = '';
     }
     if (typeof finalContent === 'string' && currentStreamBubble) {
+        const displayContent = status === 'cancelled'
+            ? (currentStreamBubble.rawFullText || '') + responseBuffer : finalContent;
         responseBuffer = '';
-        currentStreamBubble.rawFullText = finalContent;
+        currentStreamBubble.rawFullText = displayContent;
         // Final text is authoritative even if the token stream was revised.
-        renderSafeMarkdown(currentStreamBubble.content, finalContent);
-        if (!finalContent.trim()) attachUnresolvedTurn(currentStreamBubble.content.closest('.message-wrapper'), origin);
+        renderSafeMarkdown(currentStreamBubble.content, displayContent);
+        const timing = currentStreamBubble.timing;
+        timing.completed = performance.now();
+        if (!timing.firstRender) recordAnswerFrame(currentStreamBubble);
+        recordAnswerFrame(currentStreamBubble, true);
+        lastChatDelivery = {requestId, timing, generation: generationTiming};
+        if (!displayContent.trim() && status !== 'cancelled') {
+            attachUnresolvedTurn(currentStreamBubble.content.closest('.message-wrapper'), origin);
+        }
     }
-    if (status === 'truncated_answer' && currentStreamBubble && finalContent && finalContent.trim()) {
-        attachCompletionAction(currentStreamBubble.content.closest('.message-wrapper'), requestId);
+    if (currentStreamBubble && (status === 'cancelled' || (status === 'truncated_answer' && finalContent?.trim()))) {
+        attachCompletionAction(currentStreamBubble.content.closest('.message-wrapper'), requestId, status === 'cancelled');
     }
     if (currentStreamBubble) attachPlanReview(currentStreamBubble.content.closest('.message-wrapper'), planReview);
     if (currentStreamBubble) window.learningUI?.attachOrigin(currentStreamBubble.content.closest('.message-wrapper'), origin);
@@ -2284,9 +2359,11 @@ window.openBenchmarkSettings = function () {
 
 // The native model is replaceable; personal history belongs to ALLMA.
 window.modelUI = {
-    models: [], busy: false, selectionRequired: false, selectionMessage: '', recoveryShown: false,
+    models: [], busy: false, request: 0, selectionRequired: false, selectionMessage: '', recoveryShown: false,
     refresh() {
-        if (!this.busy) window.pyBridge.postMessage(JSON.stringify({type:'action',action:'list_models'}));
+        if (!this.busy) {
+            window.pyBridge.postMessage(JSON.stringify({type:'action',action:'list_models', request: ++this.request}));
+        }
     },
     select() {
         const key = document.getElementById('model-choice').value;
@@ -2294,8 +2371,11 @@ window.modelUI = {
         const button = document.getElementById('model-apply');
         button.disabled = this.busy || !model || model.active;
         button.textContent = !model ? 'Verifico i modelli…' : model.active ? 'Modello in uso' : model.available ? 'Verifica e usa' : 'Scarica e usa';
-        if (!this.busy && model) document.getElementById('model-status').textContent =
-            `${model.active ? 'In uso' : model.available ? (model.verified ? 'Verificato' : 'Installato · verifica prima dell’uso') : 'Da scaricare'} · ${(model.size_bytes/1e9).toFixed(2)} GB · ${model.quantization} · ragionamento disponibile`;
+        if (!this.busy && model) {
+            const backend = model.backend === 'opencl' ? ' · GPU OpenCL' : model.backend === 'cpu' ? ' · CPU' : '';
+            document.getElementById('model-status').textContent =
+                `${model.active ? 'In uso' : model.available ? (model.verified ? 'Verificato' : 'Installato · verifica prima dell’uso') : 'Da scaricare'}${backend} · ${(model.size_bytes/1e9).toFixed(2)} GB · ${model.quantization} · ragionamento disponibile`;
+        }
         if (!this.busy && this.selectionRequired) document.getElementById('model-status').textContent = this.selectionMessage;
     },
     apply() {
@@ -2306,9 +2386,11 @@ window.modelUI = {
         document.getElementById('model-choice').disabled = true;
         this.select();
         document.getElementById('model-status').textContent = 'Preparo il modello. Mantieni ALLMA aperta.';
-        window.pyBridge.postMessage(JSON.stringify({type:'action', action:'apply_model', key}));
+        window.pyBridge.postMessage(JSON.stringify({type:'action', action:'apply_model', key, request: ++this.request}));
     },
     update(data) {
+        // A slow inventory reply must not clear the progress of a newer switch.
+        if (data.request !== this.request) return;
         const choice = document.getElementById('model-choice');
         const status = document.getElementById('model-status');
         const progress = document.getElementById('model-progress');
@@ -2349,12 +2431,12 @@ window.modelUI = {
             choice.disabled = true;
             this.select();
             progress.hidden = false;
-            if (data.phase === 'loading' || data.phase === 'verifying') {
+            if (data.phase === 'loading' || data.phase === 'verifying' || (data.phase === 'download' && data.progress >= 1)) {
                 progress.removeAttribute('value');
-                status.textContent = data.phase === 'verifying' ? 'Verifico il file prima di usarlo…' : 'Collego il nuovo modello ad ALLMA…';
+                status.textContent = data.phase === 'loading' ? 'Collego il nuovo modello ad ALLMA…' : 'Verifico il file prima di usarlo…';
             } else {
                 progress.value = Math.max(0, Math.min(1, data.progress || 0));
-                status.textContent = `Download e verifica · ${Math.round(progress.value*100)}%`;
+                status.textContent = `Download · ${Math.floor(progress.value*100)}%`;
             }
         }
     }

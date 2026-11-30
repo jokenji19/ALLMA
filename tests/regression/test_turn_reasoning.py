@@ -280,8 +280,15 @@ def test_cancel_during_revision_is_propagated_and_not_saved_as_answer(core):
     core._llm.generate.side_effect=['', GenerationCancelled()]
     with pytest.raises(GenerationCancelled):
         core.process_message('test-owner',cid,'Dimmi anche altro su di essa')
-    assert core.conversational_memory.messages[-1].role=='user'
+    checkpoint = core.conversational_memory.messages[-1]
+    assert not checkpoint.metadata['is_valid'] and checkpoint.content == ''
+    assert QUESTION in checkpoint.metadata['resume_request']
     assert not core._user_active.is_set()
+    core._llm.generate.side_effect = None
+    core._llm.generate.return_value = NEW
+    core.process_message('test-owner', cid, 'Continua')
+    prompt = core._llm.generate.call_args.kwargs['prompt']
+    assert QUESTION in prompt.rsplit('<|im_start|>user', 1)[-1]
 
 
 def test_controlled_single_pass_diagnostic_does_not_silently_add_revision(core):
@@ -324,3 +331,137 @@ def test_unavailable_validator_never_publishes_an_unchecked_revision(core):
     assert not reply.is_valid and reply.content==''
     assert reply.metadata['turn_review']['repair_status']=='revision_unavailable'
     core.answer_recall.observe.assert_not_called()
+
+
+@pytest.mark.parametrize('request_text,resumes', [('Continua', True), ('Resume', True),
+    ('Quanto fa tre più cinque?', False)])
+def test_interrupted_work_is_used_only_on_resume(request_text, resumes):
+    attempts = history() + [T(role='assistant', content='', metadata={
+        'source': 'interrupted_turn', 'is_valid': False, 'resume_request': QUESTION,
+        'delivered_tail': 'Prima parte già inviata.'})]
+    work = TurnWorkspace.build(request_text, DialogueContinuity(request_text, history(), attempts))
+    assert work.interrupted is resumes
+    if resumes:
+        assert QUESTION in work.model_request()
+        assert 'Prima parte già inviata.' in work.instruction()
+        assert work.project_history(attempts) == []
+    else:
+        assert QUESTION not in work.model_request()
+
+
+@pytest.mark.parametrize('original,draft,bad_candidate,command', [
+    ('Racconta una storia su un gatto di nome Timo.',
+     'Timo non è un gatto, è una volpe.', 'Timo era una volpe.', 'Continua'),
+    ('Write a story about a baker named Rose.',
+     'Rose is not a baker, but a pilot.', 'Rose was a pilot.', 'Resume'),
+    ('Cuenta un relato sobre un médico llamado Martín.',
+     'Martín no es un médico, es un juez.', 'Martín es un juez.', 'Continúa'),
+])
+def test_resume_discards_explicitly_conflicting_draft(original, draft, bad_candidate, command):
+    attempts = [T(role='user', content=original, metadata={}),
+        T(role='assistant', content='', metadata={'source': 'interrupted_turn',
+            'resume_request': original, 'delivered_tail': draft})]
+    work = TurnWorkspace.build(command, DialogueContinuity(command, [], attempts))
+    assert work.model_request() == original
+    assert f'{work.rejected_roles[0][0]} = {work.rejected_roles[0][1]}' in work.instruction()
+    assert draft not in work.instruction()
+    assert work.audit()['discarded_conflicting_draft']
+    assert work.contradicts_resume(bad_candidate)
+    assert not work.contradicts_resume('La giornata prosegue serenamente.')
+    assert work.omits_corrected_role('La giornata prosegue serenamente.')
+
+
+def test_resume_keeps_compatible_prefix_and_permits_requested_transformation():
+    request = 'Racconta una storia su un gatto di nome Timo che si trasforma in una volpe.'
+    draft = 'Timo non è un gatto, è una volpe.'
+    attempts = [T(role='user', content=request, metadata={}),
+        T(role='assistant', content=draft, metadata={'generation': {'status': 'truncated_answer'}})]
+    work = TurnWorkspace.build('Continua', DialogueContinuity('Continua', [], attempts))
+    assert request in work.model_request()
+    assert draft in work.instruction()
+    assert not work.contradicts_resume(draft)
+
+
+@pytest.mark.parametrize('candidate,issue', [
+    ('Timo era una volpe custode del faro.', 'resume_constraint_conflict'),
+    ('Timo viveva nel faro.', 'resume_constraint_missing'),
+])
+def test_resume_revises_output_that_fails_to_correct_the_role(core, candidate, issue):
+    cid = core.start_conversation('test-owner')
+    request = 'Racconta una storia su un gatto di nome Timo.'
+    draft = 'Timo non è un gatto, è una volpe.'
+    core.conversational_memory.store_message(cid, request, {}, 'user', 'test-owner')
+    core.conversational_memory.store_message(cid, '', {'source': 'interrupted_turn',
+        'is_valid': False, 'resume_request': request, 'delivered_tail': draft},
+        'assistant', 'test-owner')
+    core._llm.generate.side_effect = [candidate,
+        'Timo era un gatto dal pelo bianco che custodiva il faro.']
+    reply = core.process_message('test-owner', cid, 'Continua')
+    assert reply.is_valid and 'un gatto' in reply.content
+    assert reply.metadata['turn_review']['initial_issues'] == [issue]
+    assert core._llm.generate.call_count == 2
+    assert all(draft not in call.kwargs['prompt'] for call in core._llm.generate.call_args_list)
+
+
+def test_implicit_substitutions_in_multi_role_resume():
+    original = 'Scrivi di un gatto di nome Tito e un cane di nome Bobo.'
+    attempts = [T(role='user', content=original, metadata={}),
+        T(role='assistant', content='', metadata={'source':'interrupted_turn',
+          'resume_request':original, 'delivered_tail':'Tito era una volpe. Bobo era un lupo.'})]
+    work = TurnWorkspace.build('Continua', DialogueContinuity('Continua', [], attempts))
+    assert work.rejected_roles == (('Tito', 'gatto', 'volpe'), ('Bobo', 'cane', 'lupo'))
+    assert work.contradicts_resume('Tito era un cane. Bobo era un gatto.')
+    assert not work.contradicts_resume('Tito era un gatto coraggioso. Bobo era un cane.')
+    assert work.omits_corrected_role('Tito era un gatto.')
+    assert work.missing_corrected_roles('Tito era un gatto.') == [('Bobo', 'cane')]
+    retry = work.repair_messages('', '', [], 'resume_constraint_missing', candidate='Tito era un gatto.')
+    assert retry[-1]['content'].endswith('Bobo (cane).')
+    assert work.omits_corrected_role('Tito vede un gatto. Bobo insegue un cane.')
+    assert work.contradicts_resume('Tito era un gatto, mentre Bobo era una volpe.')
+    assert not work.contradicts_resume('Tito era una volpe?')
+
+
+def test_order_changes_in_chat(core):
+    cid = core.start_conversation('test-owner')
+    for message, expected in [('A precede B. B precede C. A precede C?', 'entailed'),
+                              ('C precede B.', 'undetermined')]:
+        reply = core.process_message('test-owner', cid, message)
+        assert reply.metadata['decision']['outcome'] == expected
+        assert reply.metadata['generation']['llm_used'] is False
+    core._llm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize('draft', [
+    'Se Tito era una volpe, dove viveva?',
+    'Tito è una volpe?',
+    'Lei chiese se Tito era una volpe.',
+    'Bobo era una volpe. Tito era un gatto.',
+])
+def test_resume_species_requires_direct_claim_about_the_same_subject(draft):
+    original = 'Racconta di un gatto di nome Tito.'
+    attempts = [T(role='user', content=original, metadata={}),
+        T(role='assistant', content='', metadata={'source': 'interrupted_turn',
+          'resume_request': original, 'delivered_tail': draft})]
+    work = TurnWorkspace.build('Continua', DialogueContinuity('Continua', [], attempts))
+    assert not work.rejected_roles
+
+
+
+def test_reference_to_previous_exchange_is_available_for_context_selection():
+    request = 'Confronta le due opzioni di prima. Il budget aggiornato è 300 euro.'
+    turns = [T(role='user',content='Alfa costa 280 euro e Beta costa 320 euro.', metadata={}),
+             T(role='assistant',content='Ho annotato entrambi i prezzi.', metadata={})]
+    workspace = TurnWorkspace.build(request, DialogueContinuity(request, turns), turns)
+    assert workspace.purpose == 'followup'
+    assert 'Alfa costa 280 euro' in workspace.model_request()
+    assert workspace.model_request().endswith(request)
+
+
+def test_canonical_followup_prompt_includes_user_evidence_once_in_system_and_user_roles():
+    request = 'Dimmi anche altro su di essa'
+    workspace = TurnWorkspace.build(request, DialogueContinuity(request, history()))
+    user_prompt = workspace.model_request()
+    system_prompt = workspace.instruction(user_prompt=user_prompt)
+    assert request in user_prompt and QUESTION in user_prompt
+    assert request not in system_prompt and QUESTION not in system_prompt
+    assert QUESTION in workspace.instruction(user_prompt='Richiesta trasformata')

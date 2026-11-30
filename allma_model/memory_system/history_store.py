@@ -17,6 +17,7 @@ class HistoryStore:
     VERSION=1
     _CORRECTION_KEY = "json_extract(data,'$.metadata.response_feedback.question_key')"
     _CORRECTION_OWNER = "json_extract(data,'$.user_id')"
+    _MESSAGE_CONVERSATION = "json_extract(data,'$.conversation_id')"
     FIELDS={
         'messages':('conversation_id','role','content','timestamp','metadata','user_id'),
         'conversations':('id','user_id','timestamp','content','metadata'),
@@ -28,6 +29,7 @@ class HistoryStore:
         self.loaded=False
         self.read_error=None
         self.correction_index = False
+        self.conversation_index = False
 
     @contextmanager
     def connect(self,readonly=False):
@@ -98,11 +100,14 @@ class HistoryStore:
                         db.execute(f'''CREATE INDEX IF NOT EXISTS history_response_correction
                             ON history_messages ({self._CORRECTION_OWNER}, {self._CORRECTION_KEY}, position)
                             WHERE {self._CORRECTION_KEY} IS NOT NULL''')
+                        db.execute(f'''CREATE INDEX IF NOT EXISTS history_message_conversation
+                            ON history_messages ({self._MESSAGE_CONVERSATION}, position)''')
                     except sqlite3.OperationalError as error:
                         if 'no such function: json_extract' not in str(error):
                             raise
                     else:
                         self.correction_index = True
+                        self.conversation_index = True
                 lock.seek(0);lock.write(b'initialized\n');lock.flush();os.fsync(lock.fileno())
             finally:fcntl.flock(lock.fileno(),fcntl.LOCK_UN)
 
@@ -196,19 +201,29 @@ class HistoryStore:
         row = self._decode_page('messages', None, record[0])
         return row['metadata']['response_feedback'].get('note')
 
-    def stream(self,kind,owner=None,*,reverse=False):
+    def stream(self,kind,owner=None,*,reverse=False,conversation_id=None):
         """Read bounded pages, closing each transaction before yielding to callers.
 
         A changed archive invalidates the remaining read. It must never mix a
         new generation into an old iterator or hold a writer hostage while idle.
         """
         if kind not in self.FIELDS:raise ValueError('Unknown history collection')
+        if conversation_id is not None and (kind!='messages' or not self.conversation_index):
+            raise ValueError('Indexed conversation stream unavailable')
         generation=self.generation
         direction='DESC' if reverse else 'ASC'
+        scope=[]
+        values=[]
+        if kind=='conversations':
+            scope.append('owner=?')
+            values.append(owner)
+        if conversation_id is not None:
+            scope.append(f'{self._MESSAGE_CONVERSATION}=?')
+            values.append(conversation_id)
         last=None
         while True:
-            conditions=['owner=?'] if kind=='conversations' else []
-            parameters=[owner] if conditions else []
+            conditions=list(scope)
+            parameters=list(values)
             if last is not None:
                 conditions.append('position'+('<' if reverse else '>')+'?');parameters.append(last)
             where=' WHERE '+' AND '.join(conditions) if conditions else ''

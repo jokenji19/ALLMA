@@ -19,7 +19,9 @@ LLAMA_CPP_AVAILABLE = True
 
 # Default model path (relative to creating this class, but should be passed in)
 # UPGRADED 2026-02-06: Qwen2.5-Coder-3B-Instruct-Abliterated (Bartowski)
-_DEFAULT_MODEL_NAME = "qwen3-1.7b-q8_0.gguf"
+from .model_catalog import MODELS, model_info
+
+_DEFAULT_MODEL_NAME = MODELS['qwen35_2b']['filename']
 
 class MobileGemmaWrapper:
     """
@@ -60,6 +62,10 @@ class MobileGemmaWrapper:
             raise ValueError('Selected model is unavailable')
         preferred = model_name if os.path.isfile(self.model_path) else None
         self.model_path = str(select_model(models_dir, preferred))
+        if checksum := model_info(os.path.basename(self.model_path)):
+            from allma_model.utils.model_integrity import verified_models
+            if not verified_models.valid(self.model_path, checksum):
+                raise ValueError('Il file del modello non supera la verifica. Scaricalo di nuovo dalle Impostazioni.')
 
         size = os.path.getsize(self.model_path)
         logging.info(f"[MobileGemma] File exists! Size: {size} bytes ({size/(1024*1024):.2f} MB)")
@@ -160,13 +166,18 @@ class MobileGemmaWrapper:
             self.llm = None
 
     def prepare_chat(self, messages, budget, reasoning=True):
+        return self.prepare_working_chat(messages, budget, reasoning)
+
+    def prepare_working_chat(self, messages, budget, reasoning=True, *, optional_context=(), protect_latest=False):
         from .model_binding import ModelBinding
         with self.inference_lock:
             if not self.llm:
                 raise RuntimeError('Model is not loaded')
             if not hasattr(self, 'binding'):
                 self.binding = ModelBinding.from_native(self.llm, self.n_ctx)
-            return self.binding.prepare(messages, lambda data: self.llm.tokenize(data, add_bos=False, special=True), budget, reasoning)
+            return self.binding.prepare(messages,
+                lambda data: self.llm.tokenize(data, add_bos=False, special=True),
+                budget, reasoning, optional_context=optional_context, protect_latest=protect_latest)
 
     @native_work
     def close(self):

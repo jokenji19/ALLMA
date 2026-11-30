@@ -131,14 +131,15 @@ def test_corruption_rejected_before_native_load(tmp_path, monkeypatch):
 
 
 def test_verified_download_and_native_reloads_share_checksum(tmp_path, monkeypatch):
-    from allma_model.utils.model_downloader import ModelDownloader
-    from allma_model.utils import model_integrity
+    from allma_model.utils import model_downloader, model_integrity
     engine, native = ready(tmp_path, monkeypatch)
     engine.close()
-    model_integrity.verified_models.verified.pop(str(engine.path))
+    cache = model_integrity.VerifiedModels()
+    monkeypatch.setattr(module, 'verified_models', cache)
+    monkeypatch.setattr(model_downloader, 'verified_models', cache)
     digest = Mock(wraps=hashlib.sha256)
     monkeypatch.setattr(model_integrity.hashlib, 'sha256', digest)
-    downloader = ModelDownloader(str(tmp_path))
+    downloader = model_downloader.ModelDownloader(str(tmp_path))
     assert downloader._valid(engine.path, module.DECIDER_MODEL)
     engine.load()
     engine.close()

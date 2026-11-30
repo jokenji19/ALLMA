@@ -13,14 +13,12 @@ from allma_model.utils.model_integrity import verified_models
 class ModelDownloader:
     _locks = {}
     _locks_guard = threading.Lock()
-    _session_verified = verified_models.verified
 
     def __init__(self, models_dir=None):
         self.logger = logging.getLogger(__name__)
         self.models_dir = models_dir or self._get_models_dir()
         self.max_retries = 5
         self.retry_delay = 2
-        self._verified = self._session_verified
         from allma_model.llm.model_catalog import catalog
         self.models = catalog()
 
@@ -30,20 +28,9 @@ class ModelDownloader:
             return os.path.join(app_storage_path(), 'models')
         return os.path.join(os.getcwd(), 'models')
 
-    @staticmethod
-    def _fingerprint(path, info):
-        return verified_models.fingerprint(path, info)
-
     def local_status(self, path, info):
         """Metadata-only inventory: presence is not a successful integrity check."""
-        path = os.path.abspath(path)
-        try:
-            fingerprint = self._fingerprint(path, info)
-            present = fingerprint is not None and os.path.isfile(path)
-            return {'available': present,
-                    'verified': bool(present and self._verified.get(path) == fingerprint)}
-        except (OSError, KeyError):
-            return {'available': False, 'verified': False}
+        return verified_models.inventory(path, info)
 
     def _valid(self, path, info):
         """Reuse verified bytes across instances, only within this app process."""
@@ -51,9 +38,16 @@ class ModelDownloader:
 
     def check_models_missing(self):
         # This method is deliberately read-only, including unknown/custom models.
-        return [key for key, info in self.models.items()
-                if info.get('required', True)
-                if not self._valid(os.path.join(self.models_dir, info['filename']), info)]
+        missing = [key for key, info in self.models.items()
+                   if info.get('required', True)
+                   if not self._valid(os.path.join(self.models_dir, info['filename']), info)]
+        if missing == ['qwen35_2b']:
+            from allma_model.llm.model_catalog import LEGACY_QWEN3
+            alternatives = [info for info in self.models.values() if not info.get('required', True)]
+            if any(self._valid(os.path.join(self.models_dir, info['filename']), info)
+                   for info in (*alternatives, LEGACY_QWEN3)):
+                return []
+        return missing
 
     def cleanup_old_models(self):
         """Compatibility API: list unrecognized files without deleting user assets."""

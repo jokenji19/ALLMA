@@ -46,6 +46,8 @@ def test_counts_apply_to_literal_data(question, value):
 @pytest.mark.parametrize('question,answer', [
     ('Rispondi solo con un numero: quante lettere contiene JSON?', '4'),
     ('Conta le lettere di «ciao». Scrivi soltanto un numero!', '4'),
+    ('Quante volte compare “ana” in “banana”? Conta le sovrapposizioni e rispondi solo con un numero.', '2'),
+    ('Quante volte compare “ana” in “banana”? Conta senza sovrapposizioni e rispondi solo con un numero.', '1'),
     ('Il testo JSON contiene quattro lettere? Rispondi solo sì o no.', 'sì'),
     ('La parola ciao ha cinque lettere? Rispondi solo si o no', 'no'),
     ('La stringa "" contiene zero lettere? Rispondi soltanto sì oppure no.', 'sì'),
@@ -147,3 +149,13 @@ def test_failed_native_service_is_not_a_verified_length(monkeypatch):
     assert result[1] == 'text_count_unavailable'
     assert 'value' not in result[2][0]
     assert tool.text_count_reply('Quante lettere contiene JSON?')[2][0]['value'] == 4
+
+
+def test_desktop_counts_graphemes_when_android_bridge_is_absent(monkeypatch):
+    pytest.importorskip('regex')
+    monkeypatch.delenv('ANDROID_PRIVATE', raising=False)
+    monkeypatch.setitem(sys.modules, 'jnius', None)
+    result = tool.text_count_reply('Conta i caratteri di «👩‍💻🇮🇹».')
+    assert result[1] == 'verified_text_count'
+    assert result[2][0]['value'] == 2
+    assert result[2][0]['engine'] == 'unicode-regex-graphemes'

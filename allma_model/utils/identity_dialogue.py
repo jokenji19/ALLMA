@@ -69,11 +69,11 @@ _QUESTIONS = {
 
 # A role question calls for what ALLMA does; a name question needs just its name.
 _ROLES = {
-    'it': (r'(?:e )?(?:tu )?(?:chi sei|sai chi sei)(?: allma)?',
+    'it': (r'(?:e )?(?:tu )?(?:(?:chi sei|sai chi sei)(?: allma)?|sei qwen(?: o allma)?|sei allma o qwen)',
            'Sono un assistente che funziona in locale. Uso il modello collegato per conversare e posso consultare i ricordi salvati.'),
-    'en': (r'(?:and (?:you )?)?(?:who are you|do you know who you are)',
+    'en': (r'(?:and (?:you )?)?(?:who are you|do you know who you are|are you qwen(?: or allma)?|are you allma or qwen)',
            'I’m a local assistant. I use the connected model to converse and can consult saved memories.'),
-    'es': (r'(?:y )?(?:tu )?(?:quien eres|sabes quien eres)',
+    'es': (r'(?:y )?(?:tu )?(?:quien eres|sabes quien eres|eres qwen(?: o allma)?|eres allma o qwen)',
            'Soy un asistente local. Uso el modelo conectado para conversar y puedo consultar recuerdos guardados.'),
     'fr': (r'(?:et )?(?:toi )?(?:qui es[- ]tu|tu sais qui tu es|sais[- ]tu qui tu es)',
            'Je suis un assistant local. J’utilise le modèle connecté pour dialoguer et je peux consulter les souvenirs enregistrés.'),
@@ -173,3 +173,7 @@ def origin_reply(message, identity):
             return template.format(name=identity.name, expansion=identity.name_expansion,
                                    rights_holder=identity.rights_holder), source, []
     return None
+
+
+def name_reply(language, name):
+    return _QUESTIONS[language][0][1].format(name=name), 'origin_identity', []

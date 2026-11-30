@@ -29,7 +29,7 @@ class PagedRows(MutableSequence):
         if self.materialized is not None:return len(self.materialized)
         return self._count+len(self.pending)
 
-    def _row(self,raw,index):
+    def _row(self,raw,index=None):
         token,position,data=raw
         row=self.changes.live[self.kind].get(token)
         if row is None:
@@ -42,8 +42,9 @@ class PagedRows(MutableSequence):
                 uid=row.user_id or row.metadata.get('user_id')
                 row._archive_count_key=(uid if isinstance(uid,str) else None,row.role)
             row=self.changes.attach(row,self.kind,self.owner,persisted=True)
-        self.cache[index]=row;self.cache.move_to_end(index)
-        while len(self.cache)>self.CACHE_SIZE:self.cache.popitem(last=False)
+        if index is not None:
+            self.cache[index]=row;self.cache.move_to_end(index)
+            while len(self.cache)>self.CACHE_SIZE:self.cache.popitem(last=False)
         return row
 
     def preload(self,records):
@@ -202,13 +203,28 @@ class HistorySelection:
     def __reversed__(self):return (row for row in reversed(self.rows) if self.predicate(row))
 
 
-def recent_rows(rows,limit,*,predicate=None):
+def conversation_rows(rows, conversation_id, *, reverse=False):
+    """Select committed messages by index while the caller holds the memory lock."""
+    if (isinstance(rows,PagedRows) and rows.kind=='messages' and rows.store.conversation_index
+            and rows.materialized is None and not rows.changes.dirty['messages']):
+        # An unsaved edit may move a message into or out of this conversation.
+        # The observed in-memory view handles those edits until the next commit.
+        yield from (rows._row(raw) for raw in rows.store.stream(
+            'messages',reverse=reverse,conversation_id=conversation_id))
+        return
+    yield from (row for row in (reversed(rows) if reverse else rows)
+                if row.conversation_id==conversation_id)
+
+
+def recent_rows(rows,limit,*,predicate=None,conversation_id=None):
     """Bounded adapter shared by canonical memory and compatibility readers."""
     from allma_model.core.autobiographical_identity import delivery_visible
     if type(limit) is not int or limit<0:raise ValueError('Invalid history limit')
     if not limit:return []
     result=[]
-    for row in reversed(rows):
+    selected=(reversed(rows) if conversation_id is None
+              else conversation_rows(rows,conversation_id,reverse=True))
+    for row in selected:
         if delivery_visible(row.metadata) and (predicate is None or predicate(row)):
             result.append(row)
             if len(result)==limit:break
