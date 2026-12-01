@@ -145,7 +145,27 @@ Contributions are welcome to enhance ALLMA's cognitive capabilities.
 
 ## License
 
-Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
+ALLMA — Advanced Learning Local and Memory Architecture
+
+Copyright © 2025–2026 Cristof Bano.
+
+ALLMA is free and open-source software licensed under
+the GNU General Public License, Version 3 (GPLv3).
+
+Original Author: Cristof Bano
+Original Repository: https://github.com/jokenji19/ALLMA
+
+You may use, study, modify, and redistribute ALLMA under
+the terms of the GNU GPLv3.
+
+Redistributions must preserve the applicable copyright
+and license notices. Modified versions distributed under
+the GPLv3 must comply with its corresponding source code
+requirements.
+
+Third-party components retain their respective licenses.
+
+See [LICENSE](LICENSE) for the full license text.
 
 ## Acknowledgments
 
