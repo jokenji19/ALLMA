@@ -2,39 +2,64 @@
 from dataclasses import dataclass
 import re
 
-from .emoji_unicode import EMOJI_PRESENTATION, EMOJI_SKIN_TONE_BASE, EMOJI_TEXT_DEFAULT
+from .emoji_unicode import EMOJI_PATTERN
 
 
 QUESTION_MARKS = '?？؟⁇⁈⁉‽'
 EXCLAMATION_MARKS = '!！‼⁈⁉‽'
 NON_ASCII_STOPS = '。｡！？؟।॥⁇⁈⁉‼‽'
-_PRESENTED_EMOJI = (
-    rf'(?:[{EMOJI_SKIN_TONE_BASE}]\ufe0f?[\U0001f3fb-\U0001f3ff]'
-    rf'|[{EMOJI_PRESENTATION}]\ufe0f?(?!\ufe0e)'
-    rf'|[{EMOJI_TEXT_DEFAULT}]\ufe0f|[❤♥☺☹](?![\ufe0e\ufe0f]))'
-)
-_EMOJI = (rf'(?:[0-9#*]\ufe0f?\u20e3|[\U0001f1e6-\U0001f1ff]{{2}}'
-          rf'|🏴[\U000e0020-\U000e007e]+\U000e007f'
-          rf'|{_PRESENTED_EMOJI}(?:\u200d{_PRESENTED_EMOJI})*)')
-_EMOTICON = r'(?<!\w)(?:[:;=8][-^]?[)(DPp/]|\^_\^|\^\^|T_T|¯\\_\(ツ\)_/¯|（笑）|\(笑\))(?!\w)'
-_EMOJI_SEQUENCE = re.compile(_EMOJI)
-_GRAPHIC_SIGNALS = re.compile(rf'{_EMOJI}|{_EMOTICON}')
+_EMOJI = rf'(?:{EMOJI_PATTERN}|[❤♥☺☹])\ufe0f?(?!\ufe0e)'
+_REGIONAL_PAIR = r'[\U0001f1e6-\U0001f1ff]{2}'
+_EMOTICON = (r'(?<!\w)(?:[:;=8][-^]?(?:\)+|\(+|[DPp/])|xD|Xd|XD|'
+             r':(?:smile|joy|sob|skull|heart|thumbsup|thumbs_up|thinking_face|tada):|'
+             r'\^_\^|\^\^|T_T|¯\\_\(ツ\)_/¯|（笑）|\(笑\)|\(\^_\^\)|[ㅋㅎᄏᄒ]{2,}|哈{2,})(?!\w)')
+_EMOJI_SEQUENCE = re.compile(rf'(?P<graphic>{_EMOJI})|{_REGIONAL_PAIR}')
+_GRAPHIC_SIGNALS = re.compile(rf'(?P<graphic>{_EMOJI}|{_EMOTICON})|{_REGIONAL_PAIR}')
+_SPACE = re.compile(r'\s*')
+_FORMATTED_GRAPHICS = re.compile(r'(\*\*\*|___|\*\*|__|~~|\*|_)(\S[^\n]*?)\1')
+_DISPLAY_MARKS = str.maketrans('', '', '\u061c\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff')
+_CYRILLIC = re.compile('[\u0400-\u052f]')
+_THAI = re.compile('[\u0e01-\u0e2e]')
+_KANA = re.compile('[\u3040-\u30ff]')
+_RUSSIAN_SMILE = re.compile(r'(?<=\w)[()]{2,}\s*$')
+_THAI_LAUGH = re.compile(r'(?<![\w/])5{3,}\s*$')
+_JAPANESE_LAUGH = re.compile(r'(?:w{3,}|ｗ{3,}|草{2,})\s*$', re.I)
 _VISIBLE_LITERALS = re.compile(
-    r'```[\s\S]*?(?:```|\Z)|`[^`\n]*`|^[^\S\n]*>[^\n]*|'
-    r'"[^"\n]*"|«[^»\n]*»|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|'
+    r'```[\s\S]*?(?:```|\Z)|^[^\S\n]*~~~[\s\S]*?(?:~~~|\Z)|`[^`\n]*`|^[^\S\n]*>[^\n]*|'
+    r'"[^"\n]*"|«[^»\n]*»|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|'
     r"(?<!\w)'[^'\n]*'(?!\w)|https?://[^\s<>]+", re.M | re.I)
 _ONLY_REACTION_PUNCTUATION = re.compile(rf'[¿¡{QUESTION_MARKS}{EXCLAMATION_MARKS}.…\s]+')
 _EXPRESSIVE_PUNCTUATION = re.compile(rf'[{QUESTION_MARKS}{EXCLAMATION_MARKS}]{{2,}}|[⁇⁈⁉‼‽]|\.{{2,}}|…')
 _EXCLAMATION_AT_END = re.compile(rf'[{EXCLAMATION_MARKS}]\s*$')
+_PICTOGRAPHIC_QUESTION = re.compile('[⁇⁈⁉‽❓❔]')
+_COUNTS = {
+    **dict.fromkeys(('un', 'una', 'one', 'ein', 'eine', 'einen', 'uma', '一', 'ひと'), 1),
+    **dict.fromkeys(('due', 'two', 'dos', 'deux', 'zwei', 'dois', 'duas', '两', '兩', '二'), 2),
+    **dict.fromkeys(('tre', 'three', 'tres', 'trois', 'drei', 'três', '三'), 3),
+    **dict.fromkeys(('quattro', 'four', 'cuatro', 'quatre', 'vier', 'quatro', '四'), 4),
+    **dict.fromkeys(('cinque', 'five', 'cinco', 'cinq', 'fünf', '五'), 5),
+}
+_COUNT_WORD = '|'.join(sorted((word for word in _COUNTS if word.isascii() or word in ('três', 'fünf')),
+                              key=lambda word: (-len(word), word)))
 _EMOJI_REQUEST = re.compile(
     r"\b(?:con|with|avec|mit|com|using|usa|aggiungi|add|incluye|(?:frases?|oraciones?)\s+y)\s+"
-    r"(?:(?:solo|soltanto|just|exactly|apenas)\s+)?(?:un[ao]?|one|eine[nms]?|uma|1)\s*['’]?\s*emojis?\b"
-    r'|(?:加|添加|附上)(?:上)?(?:一|1)个(?:表情符号|表情|emoji)|(?:絵文字|emoji)を?(?:一つ|ひとつ|1つ)', re.I)
+    rf"(?:(?:solo|soltanto|just|exactly|apenas|esattamente)\s+)?(?P<latin>10|[1-9]|{_COUNT_WORD})\s*['’]?\s*emojis?\b"
+    r'|(?:加|添加|附上)(?:上)?(?P<cjk>[1-9一两兩二三四五])[个個](?:表情符号|表情符號|表情|emoji)'
+    r'|(?:絵文字|emoji)を?(?P<japanese>[一二三四五1-9]|ひと)つ', re.I)
 _NO_EMOJI_REQUEST = re.compile(
-    r'\b(?:senza|without|sin|sem|sans|ohne)\s+emojis?\b|(?:不要|不用)加?(?:表情符号|emoji)|絵文字なし', re.I)
+    r'\b(?:senza|without|sin|sem|sans|ohne|non\s+usare|do\s+not\s+use)\s+emojis?\b'
+    r'|(?:不要|不用)加?(?:表情符号|表情符號|emoji)|絵文字なし', re.I)
 _STYLE_COMMAND = re.compile(
-    r'\b(?:rispond\w*|scriv\w*|spieg\w*|us[ae]|aggiungi|write|respond|answer|explain|add|'
+    r'\b(?:rispondi(?:mi)?|scrivi(?:mi)?|spiega(?:mi)?|usa|aggiungi|write|respond|answer|explain|add|'
     r'escribe|responde|felicit\w*|explica|incluye|écris|réponds|antworte|schreib\w*|responda|escreva)\b', re.I)
+_CORRECTION = re.compile(r'(?:^|[,，])\s*(?:anzi|rettifico|actually|mejor|finalement)\s*[,，:]?\s*', re.I)
+_OPTIONAL_COUNT = re.compile(
+    r'^\s*(?:[,，–—-]?\s*(?:o|or|oppure|ou|oder)\s+(?:\d|\w)'
+    r'|[,，]?\s*(?:almeno|al massimo|o più|at least|at most|or more|or less|como máximo|como mínimo)\b'
+    r'|以内|以上|以下|左右|くらい)', re.I)
+_LIMIT_OR_NEGATION = re.compile(
+    r"\b(?:non|no|not|never|don['’]t|não|nicht|pas|al massimo|almeno|fino a|at most|at least|up to|"
+    r'como máximo|como mínimo|au plus|au moins)\b(?:\s+\w+){0,3}\s*$', re.I)
 _REACTION_COMMENTARY = re.compile(
     r"^(?:il tuo messaggio|your message|tu mensaje|ton message)\b[^.!?\n]{0,90}"
     r"\b(?:emoji|simbol[oi]|symbols?|signos?|signes?|punteggiatura|punctuation|ricevut[oa]|accettat[oa]|received|accepted)\b"
@@ -50,25 +75,67 @@ CHAT_REGISTER = ('Usa la punteggiatura della lingua. In chat informale, un’emo
 
 def has_sentence_content(text):
     """Emoji and emoticons can accompany a sentence without adding one."""
-    residue = _GRAPHIC_SIGNALS.sub('', text).strip()
+    residue, _ = _strip_graphics(text.translate(_DISPLAY_MARKS))
+    residue = residue.strip()
     return bool(residue and not _ONLY_REACTION_PUNCTUATION.fullmatch(residue))
 
 
 def emoji_count(text):
-    return sum(1 for _ in _EMOJI_SEQUENCE.finditer(text))
+    return sum(match['graphic'] is not None for match in _EMOJI_SEQUENCE.finditer(text))
+
+
+def _strip_graphics(text):
+    # Consume unknown pairs as regional indicators so they cannot combine with
+    # the next flag, but keep them as literal text.
+    count = 0
+
+    def remove(match):
+        nonlocal count
+        if match['graphic'] is None:
+            return match[0]
+        count += 1
+        return ''
+
+    text = _FORMATTED_GRAPHICS.sub(
+        lambda match: match[2] if skip_graphic_prefix(match[2], 0) == len(match[2]) else match[0], text)
+    return _GRAPHIC_SIGNALS.sub(remove, text), count
+
+
+def skip_graphic_prefix(text, start):
+    while start < len(text):
+        position = _SPACE.match(text, start).end()
+        match = _GRAPHIC_SIGNALS.match(text, position)
+        if not match or match['graphic'] is None:
+            break
+        start = match.end()
+    return start
 
 
 def requested_emoji_count(text):
     counts = set()
-    for clause in re.split(r'[.!?。！？؟\n]', _VISIBLE_LITERALS.sub(' ', text)):
-        clause = clause.strip()
-        for pattern, count in ((_EMOJI_REQUEST, 1), (_NO_EMOJI_REQUEST, 0)):
-            match = pattern.search(clause)
-            if not match or re.search(r"\b(?:non|no|not|never|don['’]t)\s+(?:\w+\s+){0,3}$", clause[:match.start()], re.I):
+    for sentence in re.split(r'[.!?。！？؟\n]', _VISIBLE_LITERALS.sub('\u0001', text)):
+        for index, clause in enumerate(_CORRECTION.split(sentence.strip())):
+            found = set()
+            for pattern in (_EMOJI_REQUEST, _NO_EMOJI_REQUEST):
+                for match in pattern.finditer(clause):
+                    before, after = clause[:match.start()].strip(), clause[match.end():]
+                    name = match[0]
+                    if _LIMIT_OR_NEGATION.search(before) or _OPTIONAL_COUNT.match(after):
+                        continue
+                    if before and not (_STYLE_COMMAND.search(before) or name.startswith((
+                            'frase', 'oración', 'oraciones', '加', '添加', '附', '絵文字', '不要', '不用'))):
+                        continue
+                    if pattern is _NO_EMOJI_REQUEST:
+                        found.add(0)
+                        continue
+                    quantity = next(group for group in match.groups() if group)
+                    found.add(int(quantity) if quantity.isascii() and quantity.isdigit()
+                              else _COUNTS[quantity.casefold()])
+            if not found:
                 continue
-            if (not clause[:match.start()].strip() or _STYLE_COMMAND.search(clause[:match.end()])
-                    or match[0].startswith(('frase', 'oración', 'oraciones', '加', '添加', '附', '絵文字', '不要', '不用'))):
-                counts.add(count)
+            if index:
+                counts.clear()
+            counts.update(found)
     return counts.pop() if len(counts) == 1 else None
 
 
@@ -99,15 +166,20 @@ class ChatSignals:
 def read_chat_signals(text):
     # Literal spans contribute no tone cues but still make a message substantive.
     # Sentinels also preserve word boundaries around quoted examples.
-    visible = _VISIBLE_LITERALS.sub('\u0001', text)
-    plain, matches = _GRAPHIC_SIGNALS.subn('', visible)
+    visible = _VISIBLE_LITERALS.sub('\u0001', text).translate(_DISPLAY_MARKS)
+    plain, matches = _strip_graphics(visible)
+    russian_smile = _RUSSIAN_SMILE.search(plain) if _CYRILLIC.search(plain) else None
+    local_style = bool(
+        (russian_smile and not re.search(r'[()]', plain[:russian_smile.start()]))
+        or (_THAI.search(plain) and _THAI_LAUGH.search(plain))
+        or (_KANA.search(plain) and _JAPANESE_LAUGH.search(plain)))
     punctuation = bool(_EXPRESSIVE_PUNCTUATION.search(plain) or _EXCLAMATION_AT_END.search(plain))
     residue = plain.strip()
     reaction = ''
     if not residue or _ONLY_REACTION_PUNCTUATION.fullmatch(residue):
-        if any(mark in residue for mark in QUESTION_MARKS) and not matches:
+        if any(mark in residue for mark in QUESTION_MARKS) or _PICTOGRAPHIC_QUESTION.search(visible):
             reaction = 'question_marks'
             punctuation = True
         elif matches or punctuation:
             reaction = 'expressive'
-    return ChatSignals(bool(matches), punctuation, reaction)
+    return ChatSignals(bool(matches or local_style), punctuation, reaction)

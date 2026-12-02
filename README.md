@@ -1,6 +1,8 @@
 # ALLMA - Advanced Learning and Memory Architecture
 
-Current Android release: **[0.9.1.75](https://github.com/jokenji19/ALLMA/releases/tag/v0.9.1.75)**. See the [Internet research roadmap](docs/roadmap_ricerca_internet.md) for validation and remaining work, and the [0.9.1 release notes](docs/RELEASE_V0.9.1.md) for the earlier Android baseline. Some architecture sections below describe earlier development stages; in particular, automatic background service activity and universal memory or model compatibility are not guarantees of the current app.
+Current Android release: **[0.9.1.77](https://github.com/jokenji19/ALLMA/releases/tag/v0.9.1.77)**. With Qwen 3.5 2B active, the photo button in chat lets you download the optional vision component and analyze an attached JPEG, PNG or WebP locally.
+
+See the [Internet research roadmap](docs/roadmap_ricerca_internet.md) for validation and remaining work, and the [0.9.1 release notes](docs/RELEASE_V0.9.1.md) for the earlier Android baseline. Some architecture sections below describe earlier development stages. Background activity, memory behavior and model compatibility depend on the Android configuration and build.
 
 See [reproducible emotion tests](docs/TEST_EMOZIONI.md) for the follow-up correction to the three cache-dependent desktop tests, the separate pinned model suite and its documented model quality limit.
 

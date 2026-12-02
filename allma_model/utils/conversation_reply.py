@@ -8,10 +8,10 @@ from dataclasses import dataclass
 import json
 import re
 
-from .chat_signals import NON_ASCII_STOPS, QUESTION_MARKS
+from .chat_signals import NON_ASCII_STOPS, QUESTION_MARKS, has_sentence_content, skip_graphic_prefix
 
 VERSION = 1
-_ENDING_RUN = re.compile(rf'[.!?{NON_ASCII_STOPS}]+')
+_ENDING_RUN = re.compile(rf'[.!?…{NON_ASCII_STOPS}]+\ufe0f?')
 _URL = re.compile(r'https?://[^\s<>«»“”"「」『』`]+', re.I)
 
 
@@ -35,12 +35,17 @@ def questions(text):
                 continue
             elif ending := _ENDING_RUN.match(text, i):
                 end = ending.end()
-                marks = ending[0]
+                marks = ending[0].rstrip('\ufe0f')
+                after_graphics = skip_graphic_prefix(text, end)
+                following = re.match(r'\s*(\S)', text[after_graphics:after_graphics+200])
+                pause = marks != '.' and not marks.strip('.…')
                 if any(mark in QUESTION_MARKS for mark in marks):
                     value = text[start:end].strip()
-                    if value:
+                    if has_sentence_content(value):
                         spans.append(value)
                     start = end
+                elif pause and following and not following[1].isupper():
+                    pass  # Keep a speech pause inside the same question.
                 elif marks != '.' or end == len(text) or text[end].isspace():
                     # A period inside a decimal, version or hostname isn't a stop.
                     start = end

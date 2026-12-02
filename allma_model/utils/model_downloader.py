@@ -61,6 +61,10 @@ class ModelDownloader:
         info = self.models.get(model_key)
         if info is None:
             return False, f'Modello sconosciuto: {model_key}'
+        return self.download_asset(info, progress_callback)
+
+    def download_asset(self, info, progress_callback=None):
+        """Use the verified transfer for companion weights outside the model catalog."""
         filename = info['filename']
         if (os.path.basename(filename) != filename or filename in ('', '.', '..')
                 or not re.fullmatch(r'[0-9a-f]{64}', info.get('sha256', ''))

@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync('assets/web/script_v24.js','utf8');
 const elements=new Map();
-for(const name of ['chat-container','message-input','send-btn','voice-mode-btn','chat-status','cancel-generation-btn'])
+for(const name of ['chat-container','message-input','send-btn','voice-mode-btn','composer-photo','chat-status','cancel-generation-btn'])
  elements.set(name,{innerHTML:'',value:'x',style:{},scrollHeight:46,addEventListener(){}});
 const messages=[];
 const ctx={window:{pyBridge:{postMessage:m=>messages.push(JSON.parse(m))}},

@@ -38,6 +38,7 @@ def response_origin(metadata, valid=True):
         guard=meta.get('output_guard') if isinstance(meta.get('output_guard'),dict) else {}
         reason=generation.get('status') or guard.get('reason')
         failures={
+            'vision_unavailable':('Analisi della foto non riuscita','Puoi allegare di nuovo la foto e riprovare con Qwen.'),
             'dialogue_repetition':('Risposta da rielaborare','Il tentativo riproponeva una domanda o un contenuto già affrontato.'),
             'insufficient_progress':('Risposta da rielaborare','Il tentativo non aggiungeva quanto richiesto.'),
             'cancelled':('Risposta interrotta','L’elaborazione è stata annullata. Il tentativo non viene appreso.'),
@@ -54,6 +55,9 @@ def response_origin(metadata, valid=True):
             return {'kind':'incomplete','label':label,'detail':detail,'reason':reason}
         return {'kind':'incomplete','label':'Risposta non validata',
             'detail':'La risposta non ha superato tutti i controlli; non è conoscenza verificata.'}
+    if source == 'vision_model':
+        return {'kind': 'vision_model', 'label': 'Dalla foto · sul dispositivo',
+                'detail': 'Qwen ha interpretato l’immagine allegata. Alcuni dettagli possono essere incerti.'}
     if source in {'verified_calculation','verified_text_count'} and meta.get('knowledge_verified') is True:
         detail = 'Il risultato è stato calcolato da uno strumento di ALLMA, senza affidarlo alla generazione del modello.'
         calculation = (meta.get('decision') or {}).get('source')

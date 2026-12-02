@@ -158,7 +158,8 @@ class ChatView(MDScreen):
                     text = message.get('text')
                     if isinstance(text, str) and text.strip():
                         try:
-                            accepted = self.submit_message(text)
+                            photo = message.get('photo')
+                            accepted = self.submit_message(text, photo_id=photo) if photo else self.submit_message(text)
                         except Exception:
                             accepted = False
                         if accepted is False:
@@ -230,6 +231,9 @@ class ChatView(MDScreen):
                                 self.tts.stop()
                             if action == 'new_chat':
                                 try:
+                                    photos = getattr(self.bridge, 'photo_controller', None)
+                                    if photos is not None:
+                                        photos.clear()
                                     conversation = self.chat_session.new_conversation()
                                     if conversation is not None:
                                         self.conversation_id = conversation
@@ -476,7 +480,7 @@ class ChatView(MDScreen):
             traceback.print_exc()
 
     
-    def submit_message(self, user_text, echo_user=False):
+    def submit_message(self, user_text, echo_user=False, photo_id=None):
         """Reserve the turn before starting a worker, so reset/cancel cannot overtake it."""
         if not self.core or not isinstance(user_text, str) or not user_text.strip():
             return False
@@ -486,17 +490,25 @@ class ChatView(MDScreen):
             return False
         turn.voice_delivery = bool(self.voice_mode_enabled)
         try:
+            options = {'echo_user': echo_user, 'turn': turn}
+            if photo_id is not None:
+                photos = getattr(self.bridge, 'photo_controller', None)
+                photo = photos.take(photo_id) if photos else None
+                if photo is None:
+                    self.chat_session.finish(turn)
+                    return False
+                options['photo'] = photo
             if getattr(self, 'stt', None):
                 self.stt.stop_listening(cancel=True)
             Thread(target=self.process_message, args=(user_text,),
-                   kwargs={'echo_user': echo_user, 'turn': turn}, daemon=True).start()
+                   kwargs=options, daemon=True).start()
         except Exception:
             self.chat_session.finish(turn)
             self.bridge.call_js_function('newChatFailed')
             raise
         return True
 
-    def process_message(self, user_text, echo_user=False, turn=None):
+    def process_message(self, user_text, echo_user=False, turn=None, photo=None):
         if turn is None:
             turn = self.chat_session.begin()
         if turn is None:
@@ -542,7 +554,8 @@ class ChatView(MDScreen):
                 message=user_text,
                 context={'delivery_mode': 'voice'} if getattr(turn, 'voice_delivery', self.voice_mode_enabled) else None,
                 cancel_event=turn.cancelled,
-                stream_callback=on_stream_data
+                stream_callback=on_stream_data,
+                **({'photo': photo} if photo is not None else {})
             )
             
             # End Stream

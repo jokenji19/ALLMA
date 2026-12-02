@@ -2,7 +2,7 @@
 import re
 from allma_model.utils.repetition_guard import repetition_start, requested_repetition
 from allma_model.core.autobiographical_identity import identity_conflict, unsupported_personal_claim
-from .output_contract import borrowed_user_experience
+from .output_contract import borrowed_user_experience, mask_inline_technical
 from .dialogue_continuity import wellbeing_question
 from .chat_signals import NON_ASCII_STOPS
 from .source_claims import unbacked_source_claim
@@ -53,10 +53,10 @@ class AnswerStream:
                 return
         # Avoid splitting code or abbreviations/decimals across a partial line.
         # A code block stays buffered until the final validated response.
-        if '```' in self.pending:
+        if '```' in self.pending or re.search(r'(?m)^\s*~~~', self.pending):
             return
         while self.pending:
-            boundary = _STREAM_BOUNDARY.search(self.pending)
+            boundary = _STREAM_BOUNDARY.search(mask_inline_technical(self.pending))
             if boundary:
                 end = boundary.end()
             elif final:

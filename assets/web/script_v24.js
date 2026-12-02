@@ -23,16 +23,38 @@ let lastRequestId = 0;
 let drainTimer = null;
 let cancelPressRequestId = null;
 let cancelIssuedRequestId = null;
+let photoToken = null;
+let photoStatus = 'idle';
 
 const emptyChatMarkup = chatContainer.innerHTML;
 function updateComposer() {
-    document.getElementById('send-btn').disabled = chatBusy || window.webReferenceUI?.writePending || !messageInput.value.trim();
+    document.getElementById('send-btn').disabled = chatBusy || window.webReferenceUI?.writePending || (!messageInput.value.trim() && !photoToken);
     document.getElementById('send-btn').hidden = chatBusy;
     document.getElementById('voice-mode-btn').hidden = chatBusy;
+    document.getElementById('composer-photo').disabled = chatBusy || photoStatus === 'busy' || Boolean(photoToken);
     messageInput.style.height = 'auto';
     messageInput.style.height = Math.min(140, Math.max(46, messageInput.scrollHeight)) + 'px';
 }
 messageInput.addEventListener('input', updateComposer);
+
+function photoAction(action) {
+    if (chatBusy || newChatPending || window._nativeUpdateReply?.reserved) return;
+    window.pyBridge.postMessage(JSON.stringify({type: 'action', action}));
+}
+
+window.photoState = function ({state, text, token, preview}) {
+    photoStatus = state;
+    photoToken = state === 'attached' ? token : null;
+    const image = document.getElementById('composer-photo-preview');
+    if (photoToken) image.src = 'data:image/jpeg;base64,' + preview;
+    else image.removeAttribute('src');
+    image.hidden = !photoToken;
+    document.getElementById('composer-photo-status').hidden = state === 'idle';
+    document.getElementById('composer-photo-text').textContent = photoToken ? 'Foto allegata' : (text || '');
+    document.getElementById('composer-photo-download').hidden = state !== 'needs_download';
+    document.getElementById('composer-photo-clear').hidden = !photoToken;
+    updateComposer();
+};
 function prepareConversation() {
     const empty = chatContainer.querySelector('.empty-chat');
     if (empty) empty.remove();
@@ -109,14 +131,15 @@ function sendMessage() {
     if (window._nativeUpdateReply && window._nativeUpdateReply.reserved) return;
     if (chatBusy || newChatPending || window.webReferenceUI?.writePending) return;
     window.chatNotice('');
-    const text = messageInput.value.trim();
+    const photo = photoToken;
+    const text = messageInput.value.trim() || (photo ? 'Descrivi la foto.' : '');
     if (text) {
-        const envelope = JSON.stringify({type: 'chat', text});
+        const envelope = JSON.stringify({type: 'chat', text, ...(photo ? {photo} : {})});
         if (envelope.length > 128 * 1024) {
             window.chatNotice('Il messaggio è troppo lungo. Dividilo in più parti.');
             return;
         }
-        addMessage(text, 'user', null);
+        addMessage(photo ? `Foto · ${text}` : text, 'user', null);
         messageInput.value = '';
         messageInput.blur();
 
@@ -133,7 +156,7 @@ function sendMessage() {
 
 function sendResearchChoice(query) {
     if (chatBusy || newChatPending || window.webReferenceUI?.writePending || window._nativeUpdateReply?.reserved) return;
-    if (messageInput.value.trim()) {
+    if (messageInput.value.trim() || photoToken) {
         window.chatNotice('Conserva o invia prima il messaggio che stai scrivendo.');
         return;
     }

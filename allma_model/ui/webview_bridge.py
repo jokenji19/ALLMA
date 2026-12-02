@@ -90,6 +90,12 @@ class WebViewBridge:
                                         self.bridge.backup_controller=BackupController(self.bridge)
                                     self.bridge.backup_controller.handle(action,effective_val)
                                     return
+                                if action in ('photo_pick', 'photo_download', 'photo_clear'):
+                                    if not hasattr(self.bridge, 'photo_controller'):
+                                        from allma_model.ui.photo_controller import PhotoController
+                                        self.bridge.photo_controller = PhotoController(self.bridge)
+                                    self.bridge.photo_controller.handle(action)
+                                    return
                                 if action == 'navigation_exit':
                                     self.bridge.background_app()
                                     return
@@ -768,6 +774,8 @@ class WebViewBridge:
             event.cancel()
             self._startup_reveal_event = None
         if getattr(self,'backup_controller',None):self.backup_controller.close()
+        if getattr(self, 'photo_controller', None):
+            self.photo_controller.close()
         self._closed = True
         if self.is_android:
             from android.runnable import run_on_ui_thread

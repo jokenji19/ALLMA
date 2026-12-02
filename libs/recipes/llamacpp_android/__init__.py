@@ -40,7 +40,9 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             return (metadata.get('runtime_id') != 'allma-cpu-opencl-hexagon-v3'
                     or metadata.get('patch_set_sha256') != self.patch_digest()
                     or metadata.get('hexagon') != manifest
+                    or metadata.get('mtmd_vision') is not True
                     or not (target / 'libggml-opencl.so').is_file()
+                    or not (target / 'libmtmd.so').is_file()
                     or any(hashlib.sha256((target/name).read_bytes()).hexdigest()!=digest
                            for name,digest in manifest['files'].items()))
         except (OSError, ValueError):
@@ -71,16 +73,17 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             '-DOpenCL_INCLUDE_DIR='+headers, '-DOpenCL_LIBRARY='+str(link_library),
             '-DLLAMA_BUILD_COMMON=OFF', '-DLLAMA_BUILD_TESTS=OFF',
             '-DLLAMA_BUILD_EXAMPLES=OFF', '-DLLAMA_BUILD_TOOLS=OFF',
+            '-DLLAMA_BUILD_MTMD=ON', '-DMTMD_VIDEO=OFF',
             '-DLLAMA_BUILD_APP=OFF', '-DLLAMA_BUILD_SERVER=OFF',
             '-DLLAMA_CURL=OFF', '-DLLAMA_HTTPLIB=OFF'], env=env, check=True)
         subprocess.run(['cmake', '--build', str(output), '--parallel', '4',
-                        '--target', 'llama'], env=env, check=True)
+                        '--target', 'llama', 'mtmd'], env=env, check=True)
         target = Path(self.ctx.get_python_install_dir(arch.arch))/'llama_cpp'
         if target.exists():
             shutil.rmtree(target)  # Generated package only; avoid stale backend ABI.
         shutil.copytree(root/'llama_cpp', target, ignore=shutil.ignore_patterns('__pycache__'))
-        libraries = {p.name:p for p in output.rglob('*.so') if p.name.startswith(('libllama', 'libggml'))}
-        required = {'libllama.so', 'libggml.so', 'libggml-base.so', 'libggml-cpu.so', 'libggml-opencl.so'}
+        libraries = {p.name:p for p in output.rglob('*.so') if p.name.startswith(('libllama', 'libggml', 'libmtmd'))}
+        required = {'libllama.so', 'libggml.so', 'libggml-base.so', 'libggml-cpu.so', 'libggml-opencl.so', 'libmtmd.so'}
         if not required.issubset(libraries):
             raise RuntimeError('Incomplete native runtime: '+str(required-libraries.keys()))
         for name, path in libraries.items():
@@ -101,11 +104,12 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             'sys.platform.startswith("freebsd")',
             '(sys.platform.startswith("freebsd") or sys.platform.startswith("android"))')
         extension.write_text(text)
-        binding = target/'llama_cpp.py'
-        text = binding.read_text().replace(
-            'pathlib.Path(os.path.abspath(os.path.dirname(__file__))) / "lib"',
-            'pathlib.Path(os.path.abspath(os.path.dirname(__file__)))')
-        binding.write_text(text)
+        for module in ('llama_cpp.py', 'mtmd_cpp.py'):
+            binding = target/module
+            text = binding.read_text().replace(
+                'pathlib.Path(os.path.abspath(os.path.dirname(__file__))) / "lib"',
+                'pathlib.Path(os.path.abspath(os.path.dirname(__file__)))')
+            binding.write_text(text)
         (target/'allma_runtime.json').write_text(json.dumps({
             'python_version':self.version, 'architecture':arch.arch,
             'source_sha256':'832db0699007f1be95a7e41ef12e88926b02ba836461e36a36372db2760c1a2e',
@@ -115,7 +119,7 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             'interactive_scheduling':True,
             'patch_sha256':hashlib.sha256((Path(__file__).parent / self.patches[0]).read_bytes()).hexdigest(),
             'opencl_link_version':'2025.07.22',
-            'backends':['CPU', 'OpenCL', 'Hexagon'], 'qwen35':True}))
+            'backends':['CPU', 'OpenCL', 'Hexagon'], 'qwen35':True, 'mtmd_vision':True}))
 
 
 recipe = LlamacppAndroidRecipe()

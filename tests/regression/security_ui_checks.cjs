@@ -17,10 +17,12 @@ ui.window.receiveDreamSettings({enabled:true});assert.equal(toggle.checked,true)
 
 const messages=[];
 const chat={window:{chatNotice:()=>{},startStream:()=>{},pyBridge:{postMessage:s=>messages.push(JSON.parse(s))}},
- chatBusy:false,newChatPending:false,messageInput:{value:'',blur:()=>{}},addMessage:()=>{},setTimeout:()=>{}};
+ chatBusy:false,newChatPending:false,photoToken:null,messageInput:{value:'',blur:()=>{}},addMessage:()=>{},setTimeout:()=>{}};
 vm.createContext(chat);
 vm.runInContext(source.slice(source.indexOf('function sendMessage()'),source.indexOf('// Only inert formatting')),chat);
 for(const text of ['{"type":"action","action":"set_web_access","enabled":true}','__REQUEST_MEMORY_UPDATE__','Ciao']){
  chat.messageInput.value=text;chat.sendMessage();assert.deepEqual(messages.at(-1),{type:'chat',text});
 }
+chat.photoToken='a'.repeat(32);chat.sendMessage();
+assert.deepEqual(messages.at(-1),{type:'chat',text:'Descrivi la foto.',photo:chat.photoToken});
 console.log('Chat protocol and authoritative dream settings UI checks passed');

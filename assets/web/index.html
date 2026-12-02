@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="settings_ui.css">
     <link rel="stylesheet" href="brain_view.css">
 
-    <link rel="stylesheet" href="sky.css?v=67">
+    <link rel="stylesheet" href="sky.css?v=68">
     <link rel="stylesheet" href="screens.css">
 
     <style>
@@ -868,9 +868,16 @@
             <span id="composer-internet-error" role="status" aria-live="polite"></span>
         </div>
         <div id="input-area">
+            <div id="composer-photo-status" hidden>
+                <img id="composer-photo-preview" alt="Anteprima della foto" hidden>
+                <span id="composer-photo-text" role="status" aria-live="polite"></span>
+                <button id="composer-photo-download" type="button" onclick="photoAction('photo_download')" hidden>Scarica</button>
+                <button id="composer-photo-clear" type="button" aria-label="Rimuovi foto" onclick="photoAction('photo_clear')" hidden>×</button>
+            </div>
             <div class="capsule">
                 <textarea id="message-input" rows="2" placeholder="Come posso aiutarti?" aria-label="Messaggio per ALLMA" autocomplete="off" enterkeyhint="send" onkeydown="handleInputKey(event)"></textarea>
                 <button id="composer-model" type="button" aria-label="Scegli il modello di ALLMA" onclick="appNav.go('settings/model')"><span id="composer-model-name">Modello locale</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+                <button id="composer-photo" class="icon-button" type="button" title="Allega foto" aria-label="Allega foto" onclick="photoAction('photo_pick')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.5"/><path stroke-linecap="round" stroke-linejoin="round" d="m4 16 5-4 3.2 2.7 3.5-4 4.8 4.4"/></svg></button>
                 <button id="composer-internet" type="button" aria-label="Internet" aria-pressed="false" title="Controllo la preferenza Internet…" onpointerdown="event.preventDefault()" disabled>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/><path d="M3.5 12h17"/></svg>
                 </button>

@@ -201,7 +201,8 @@ class DialogueContinuity:
         pending_context = bool(history and history[-1].role=='assistant') or self.retry_after_failure
         self.preceding_questions = questions(self.previous_answer) if pending_context else ()
         self.question_task = self.checkin_task
-        if self.question_task is None and self.mode in ('request','retry'):
+        if (self.question_task is None and self.mode in ('request','retry')
+                and self.chat_signals.reaction != 'question_marks'):
             self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'

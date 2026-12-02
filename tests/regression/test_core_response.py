@@ -126,6 +126,19 @@ def test_multilingual_emoji_contract_holds_and_revises_extra_emoji(core):
     assert [event['content'] for event in events if event['type'] == 'answer'] == [reply.content]
 
 
+def test_two_emoji_request_counts_qualifier_free_sequences_once(core):
+    cid = core.start_conversation('u')
+    core._llm = Mock()
+    core._llm.generate.return_value = '🏳‍🌈👩‍⚕'
+    core._llm.get_generation_meta.return_value = {'finish_reason': 'stop'}
+    reply = core.process_message('u', cid, 'Rappresenta una bandiera arcobaleno e una dottoressa. Rispondi con due emoji.')
+    assert reply.is_valid and reply.content == '🏳‍🌈👩‍⚕'
+    assert reply.metadata['generation']['delivery_reason'] == 'emoji_count_validation'
+    assert reply.metadata['generation']['requested_emoji_count'] == 2
+    assert reply.metadata['generation']['observed_emoji_count'] == 2
+    core._llm.generate.assert_called_once()
+
+
 def test_verified_deduction_recomputes_after_a_bad_answer_without_models(core):
     from allma_model.core.learning_insights import response_origin
     from allma_model.utils.output_contract import word_count

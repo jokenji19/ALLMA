@@ -54,13 +54,16 @@ def verify_apk(apk):
             metadata_name = base + 'kivymd-1.2.0.dist-info/METADATA'
             if metadata_name not in names:
                 raise ValueError('The APK must contain KivyMD 1.2.0')
-            for library in ('libllama.so', 'libggml.so', 'libggml-base.so', 'libggml-cpu.so'):
+            for library in ('libllama.so', 'libggml.so', 'libggml-base.so', 'libggml-cpu.so', 'libmtmd.so'):
                 header = bundle.extractfile(base + 'llama_cpp/' + library).read(20)
                 if header[:4] != b'\x7fELF' or int.from_bytes(header[18:20], 'little') != 183:
                     raise ValueError(f'Not an Android ARM64 ELF library: {library}')
             runtime = json.loads(bundle.extractfile(base + 'llama_cpp/allma_runtime.json').read())
             if runtime.get('python_version') != '0.3.36' or not runtime.get('qwen35'):
                 raise ValueError('APK lacks the matched Qwen 3.5 native runtime')
+            if runtime.get('mtmd_vision') is not True or not any(
+                    base + 'llama_cpp/mtmd_cpp.' + suffix in names for suffix in ('py', 'pyc')):
+                raise ValueError('APK lacks the Qwen photo runtime')
             patches=ROOT/'libs/recipes/llamacpp_android/patches'
             if (runtime.get('runtime_id') != 'allma-cpu-opencl-hexagon-v3'
                     or runtime.get('dynamic_backends') is not True

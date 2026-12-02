@@ -2,13 +2,12 @@
 import json
 import re
 
-from .chat_signals import NON_ASCII_STOPS, has_sentence_content
+from .chat_signals import NON_ASCII_STOPS, has_sentence_content, skip_graphic_prefix
 
 _QUOTATION_MARKS = '"«»“”「」『』'
-_ASCII_BOUNDARY = r'(?=["»”」』]*(?:\s|$))'
-_SENTENCE_BOUNDARY = re.compile(
-    rf'[.!?]*[{NON_ASCII_STOPS}][.!?{NON_ASCII_STOPS}]*\ufe0f?'
-    rf'|[.!?]*[!?]{_ASCII_BOUNDARY}|(?P<pause>\.{{2,}}|…+)|\.{_ASCII_BOUNDARY}')
+_SENTENCE_MARKS = '.!?…' + NON_ASCII_STOPS
+_SENTENCE_BOUNDARY = re.compile(rf'[{_SENTENCE_MARKS}]+\ufe0f?')
+_INLINE_TECHNICAL = re.compile(r'`[^`\n]*(?:`|(?=\n|$))|https?://[^\s<>«»“”"「」『』`]+', re.I)
 _CLOSE_QUOTE = re.compile(r'["»”」』]+')
 _AFTER_PAUSE = re.compile(r'\s*(\S)')
 _CHAT_SENTENCE_COUNTS = (
@@ -68,6 +67,9 @@ def requested_sentence_count(request):
         if match := pattern.search(plain):
             if re.search(r'\bno\s*$|(?:不要|不用|别|別|不必)\s*$', plain[max(0, match.start()-24):match.start()], re.I):
                 return None
+            if re.match(r'\s*(?:como m[aá]ximo|como m[ií]nimo|o menos|o m[aá]s)\b|\s*话?(?:以内|以上|以下|左右)',
+                        plain[match.end():], re.I):
+                return None
             number = next(group for group in match.groups() if group)
             return int(number) if number.isdigit() else _CHAT_NUMBERS[number.casefold()]
     if not re.search(r'\b(?:rispond\w*|spiega\w*|scrivi|restituisci|answer|respond|explain)\b', plain, re.I):
@@ -76,25 +78,47 @@ def requested_sentence_count(request):
     if not match or re.search(r'\b(?:non in|non con|non rispond\w*|non scrivi|almeno|massimo|circa|at least|at most)\b', plain, re.I):
         return None
     numbers = {'una':1,'due':2,'tre':3,'quattro':4,'cinque':5,'one':1,'two':2,'three':3,'four':4,'five':5}
+    if match[1].isdigit() and len(match[1]) > 2:
+        return None
     count = int(match[1]) if match[1].isdigit() else numbers[match[1].lower()]
     return count if 1 <= count <= 5 else None
 
 
+def mask_inline_technical(text):
+    """Hide punctuation in technical spans, keeping offsets for streaming."""
+    def protect_literal(match):
+        raw = match[0]
+        if raw.startswith('`'):
+            return '_' * len(raw)
+        # The punctuation after a URL belongs to the surrounding sentence.
+        url = raw.rstrip(_SENTENCE_MARKS)
+        return '_' * len(url) + raw[len(url):]
+
+    return _INLINE_TECHNICAL.sub(protect_literal, text)
+
+
 def sentence_count(text):
     # Do not guess sentence boundaries in code, lists or abbreviations.
-    if '```' in text or re.search(r'(?m:^\s*(?:[-*]|\d+[.)])\s)', text):
+    if '```' in text or re.search(r'(?m:^\s*(?:~~~|(?:[-*]|\d+[.)])\s))', text):
         return None
-    if re.search(r'\b(?:dott|sig|prof|ecc|es|mr|dr)\.', text, re.I):
+    plain = mask_inline_technical(text.strip())
+    if re.search(r'\b(?:dott|sig|prof|ecc|es|mr|dr)\.', plain, re.I):
         return None
-    plain = re.sub(r'(?<=\d)[.,](?=\d)', '_', text.strip())
     count = start = 0
     for boundary in _SENTENCE_BOUNDARY.finditer(plain):
+        marks = boundary[0].rstrip('\ufe0f')
         closure = _CLOSE_QUOTE.match(plain, boundary.end())
         end = closure.end() if closure else boundary.end()
-        if boundary['pause'] or closure:
-            following = _AFTER_PAUSE.match(plain, end)
-            if following and not following[1].isupper():
-                continue  # Quoted speech or a pause can sit inside a sentence.
+        after_graphics = skip_graphic_prefix(plain, end)
+        following = _AFTER_PAUSE.match(plain, after_graphics)
+        pause = marks != '.' and not marks.strip('.…')
+        uppercase = bool(following and following[1].isupper())
+        if (pause or closure) and following and not uppercase:
+            continue  # Quoted speech or a pause can sit inside a sentence.
+        if (not pause and not closure and not any(mark in NON_ASCII_STOPS for mark in marks)
+                and end < len(plain) and not plain[end].isspace() and after_graphics == end
+                and not (marks != '.' and uppercase)):
+            continue  # Decimal points, versions, URLs and compact identifiers.
         count += has_sentence_content(plain[start:boundary.start()].strip().strip(_QUOTATION_MARKS))
         start = end
     return count + has_sentence_content(plain[start:].strip().strip(_QUOTATION_MARKS))

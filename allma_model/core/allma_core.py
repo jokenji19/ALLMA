@@ -1359,7 +1359,7 @@ class ALLMACore:
             raise
 
     def process_message(self, user_id, conversation_id, message, context=None,
-                        stream_callback=None, cancel_event=None, **kwargs):
+                        stream_callback=None, cancel_event=None, *, photo=None, **kwargs):
         """Admit one foreground turn, allowing queued callers to cancel."""
         if not user_id or not conversation_id or not message:
             raise ValueError("User ID, conversation ID e messaggio sono richiesti")
@@ -1398,8 +1398,11 @@ class ALLMACore:
                 updates = getattr(self, 'delivery_updates', None)
                 if updates is not None:
                     self.delivery_recovery = updates.recover()
-                result = self._process_message_turn(user_id, conversation_id, message, context,
-                                                  stream_callback, cancel_event, **kwargs)
+                if photo is None:
+                    result = self._process_message_turn(user_id, conversation_id, message, context,
+                                                        stream_callback, cancel_event, **kwargs)
+                else:
+                    result = self._process_photo_turn(user_id, conversation_id, message, photo, cancel_event)
                 self.brain_activity.finish('completed' if result.is_valid else 'failed')
                 return result
             except GenerationCancelled:
@@ -1412,6 +1415,33 @@ class ALLMACore:
             if admitted:
                 self._user_active.clear()
             self._turn_lock.release()
+
+    def _process_photo_turn(self, user_id, conversation_id, message, photo, cancel_event):
+        from allma_model.llm.vision import VisionUnavailable, supports_photo
+
+        self._ensure_mobile_llm()
+        engine = getattr(self, '_llm', None)
+        used = False
+        try:
+            if not isinstance(photo, bytes) or not photo or not supports_photo(engine):
+                raise VisionUnavailable('Seleziona Qwen 3.5 2B e allega una foto per analizzarla.')
+            language = self._detect_language_request(message) or self._guess_language_code(message)
+            used = True
+            answer = engine.describe_photo(photo, message, self._language_instruction(language), cancel_event)
+            check_cancelled(cancel_event)
+            if not answer or identity_conflict(answer) or unsupported_personal_claim(answer, message):
+                raise VisionUnavailable('Non sono riuscita a descrivere la foto. Prova con una domanda più specifica.')
+        except VisionUnavailable as error:
+            return ProcessedResponse(content=str(error), is_valid=False,
+                                     metadata={'source': 'vision_unavailable',
+                                               'generation': {'status': 'vision_unavailable', 'llm_used': used}})
+
+        metadata = {'source': 'vision_model', 'identity_policy': POLICY_VERSION, 'is_valid': True,
+                    'knowledge_verified': False, 'generation': {'status': 'completed', 'llm_used': True}}
+        # Keep the transcript and provenance. The binary and thumbnail live only in RAM.
+        self.conversational_memory.store_message(conversation_id, message, {'source': 'vision_request'}, 'user', user_id)
+        self.conversational_memory.store_message(conversation_id, answer, metadata, 'assistant', user_id)
+        return ProcessedResponse(content=answer, topics=['vision'], metadata=metadata)
 
     def _store_user_message(self, conversation_id, content, metadata, user_id, response_context=None, goal_control=None):
         from allma_model.core.delivery_updates import DeliveryUpdates

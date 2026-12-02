@@ -179,6 +179,62 @@ class MobileGemmaWrapper:
                 lambda data: self.llm.tokenize(data, add_bos=False, special=True),
                 budget, reasoning, optional_context=optional_context, protect_latest=protect_latest)
 
+    @native_operation
+    def describe_photo(self, photo, question, language_instruction='', cancel_event=None):
+        from .vision import PROJECTOR, VisionUnavailable, local_handler, photo_messages, projector_path, supports_photo
+        from allma_model.utils.model_integrity import verified_models
+        from allma_model.utils.thinking_stream import ThinkingStream
+
+        check_cancelled(cancel_event)
+        if not supports_photo(self):
+            raise VisionUnavailable('Seleziona Qwen 3.5 2B per analizzare la foto.')
+        projector = projector_path(self.models_dir)
+        if not verified_models.valid(projector, PROJECTOR):
+            raise VisionUnavailable('Scarica il componente visivo dal pulsante Foto.')
+        with self.inference_lock, CPUCancellation(self, cancel_event):
+            native = self.llm
+            if native is None:
+                raise VisionUnavailable('Attendi il caricamento di Qwen.')
+            try:
+                handler = getattr(self, '_photo_handler', None)
+                if handler is None:
+                    handler = self._photo_handler = local_handler(projector)
+                marker = handler._mtmd_cpp.mtmd_default_marker().decode('utf-8')
+            except (ImportError, OSError, AttributeError, RuntimeError) as error:
+                raise VisionUnavailable('Il motore visivo non è disponibile in questa build.') from error
+
+            messages = photo_messages(question, marker, language_instruction)
+            old_verbose, old_cache = native.verbose, native.cache
+            native.verbose = False
+            native.set_cache(None)
+            self._active_conv = None
+            handler.photo = photo
+            chunks = None
+            try:
+                chunks = handler(llama=native, messages=messages, stream=True, enable_thinking=False,
+                                 max_tokens=192, temperature=.25, stop=['<|im_end|>', '<|endoftext|>'])
+                parser = ThinkingStream()
+                events = []
+                for chunk in chunks:
+                    check_cancelled(cancel_event)
+                    delta = chunk['choices'][0]['delta'].get('content') or ''
+                    events.extend(parser.feed(delta))
+                events.extend(parser.feed('', final=True))
+                check_cancelled(cancel_event)
+                return ''.join(event['content'] for event in events if event['type'] == 'answer').strip()
+            except (ValueError, RuntimeError) as error:
+                check_cancelled(cancel_event)
+                logging.warning('[Vision] Inference could not finish: %s', type(error).__name__)
+                raise VisionUnavailable('Non riesco ad analizzare questa foto. Prova con un’immagine più semplice.') from error
+            finally:
+                if chunks is not None and hasattr(chunks, 'close'):
+                    chunks.close()
+                handler.photo = None
+                native.reset()
+                native._ctx.kv_cache_clear()
+                native.set_cache(old_cache)
+                native.verbose = old_verbose
+
     @native_work
     def close(self):
         with self.inference_lock:
@@ -190,6 +246,7 @@ class MobileGemmaWrapper:
                 del self.binding
             if native is not None:
                 native.close()
+            self._photo_handler = None
 
     @native_operation
     def generate(

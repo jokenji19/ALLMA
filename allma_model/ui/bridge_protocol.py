@@ -1,5 +1,6 @@
 """Wire decoding only. A chat's text is never decoded as another command."""
 import json
+import re
 
 
 def decode_poll(value):
@@ -21,7 +22,9 @@ def decode_poll(value):
     if not isinstance(message, dict) or message.get('type') not in {'chat', 'action', 'system'}:
         raise ValueError('Invalid bridge envelope')
     if message['type'] == 'chat':
-        if set(message) != {'type', 'text'} or not isinstance(message['text'], str):
+        if (set(message) - {'type', 'text', 'photo'} or not isinstance(message.get('text'), str)
+                or ('photo' in message and (not isinstance(message['photo'], str)
+                                            or not re.fullmatch(r'[0-9a-f]{32}', message['photo'])))):
             raise ValueError('Invalid chat envelope')
     elif not isinstance(message.get('action'), str):
         raise ValueError('Invalid action envelope')
