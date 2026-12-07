@@ -88,6 +88,35 @@ class SystemMonitor:
                 return self._read_android_sensors()
             return self._read_desktop_sensors()
 
+    def battery_power_sample(self):
+        """One diagnostic sample. It has no effect on work admission or settings."""
+        if not self.is_android:
+            return None
+        try:
+            from jnius import autoclass, cast
+            context = autoclass('org.kivy.android.PythonActivity').mActivity
+            manager_class = autoclass('android.os.BatteryManager')
+            intent_class = autoclass('android.content.Intent')
+            intent_filter = autoclass('android.content.IntentFilter')(intent_class.ACTION_BATTERY_CHANGED)
+            battery = context.registerReceiver(None, intent_filter)
+            if battery is None:
+                return None
+            manager = cast(manager_class, context.getSystemService('batterymanager'))
+            current = manager.getIntProperty(manager_class.BATTERY_PROPERTY_CURRENT_NOW)
+            charge = manager.getIntProperty(manager_class.BATTERY_PROPERTY_CHARGE_COUNTER)
+            voltage = battery.getIntExtra(manager_class.EXTRA_VOLTAGE, -1)
+            temperature = battery.getIntExtra(manager_class.EXTRA_TEMPERATURE, -1)
+            plugged = battery.getIntExtra(manager_class.EXTRA_PLUGGED, -1)
+            status = battery.getIntExtra(manager_class.EXTRA_STATUS, -1)
+            if (not all(type(v) is int for v in (current, charge, voltage, temperature, plugged, status))
+                    or not -8_000_000 <= current <= 8_000_000 or charge < 0
+                    or not 3000 <= voltage <= 5000 or temperature < 0 or plugged < 0 or not 2 <= status <= 5):
+                return None
+            return {'stamp': time.time(), 'current_ua': current, 'charge_uah': charge,
+                    'voltage_mv': voltage, 'temperature_tenths': temperature, 'plugged': plugged, 'status': status}
+        except Exception:
+            return None
+
     def _invalidate_power(self, reason):
         # Retain the last values for diagnostics, with their original age.
         # A failed refresh never turns them into a fresh valid sample.

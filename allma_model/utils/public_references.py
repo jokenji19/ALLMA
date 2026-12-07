@@ -330,9 +330,12 @@ def _url_allowed(url):
 
 
 def reference_link_allowed(url):
+    from .local_science import SOURCE_URLS
+    from .fact_verification import SOURCE_URLS as FACT_URLS
+
     if not isinstance(url, str) or any(ord(char) <= 32 or ord(char) == 127 for char in url):
         return False
-    if url in (*NASA_PAGES.values(), *ESA_PAGES.values(), *NOAA_PAGES.values(), NASA_LICENSE, 'https://creativecommons.org/licenses/by-sa/4.0/'):
+    if url in SOURCE_URLS or url in FACT_URLS or url in (*NASA_PAGES.values(), *ESA_PAGES.values(), *NOAA_PAGES.values(), NASA_LICENSE, 'https://creativecommons.org/licenses/by-sa/4.0/'):
         return True
     try:
         parsed=urlparse(url)

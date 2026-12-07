@@ -6,7 +6,7 @@ quoted examples, hypothetical values or similarity scores as a declaration.
 import re
 
 _QUERY = re.compile(
-    r'(?:quale|qual è|qual e|ricordi|ti ricordi|ricordi qual è|ti ricordi qual è|dimmi|ricordami|mi dici|mi ricordi|puoi dirmi|puoi ricordarmi)\s+'
+    r'(?:quale|qual è|qual e|qual era|ricordi|ti ricordi|ricordi qual è|ti ricordi qual è|dimmi|ricordami|mi dici|mi ricordi|puoi dirmi|puoi ricordarmi)\s+'
     r'(?:il\s+)?(?:mio\s+)?codice(?:\s+di\s+(?P<kind>prova|accesso|riferimento))?'
     r'(?:\s+(?:attuale|valido))?(?:\s+(?:che\s+)?ti\s+(?:ho|avevo)\s+(?:già\s+)?(?:indicato|detto|comunicato|scritto))?', re.I)
 _DECLARATION = re.compile(
@@ -78,6 +78,35 @@ def literal_statement_reply(message):
         return f'Ho ricevuto la correzione del {label}: {value}.', 'literal_user_update_ack', [message]
     return f'Hai indicato il {label}: {value}.', 'literal_user_declaration_ack', [message]
 
+
+def compound_profile_statement(message):
+    """Split two independently valid controls from the same attributed event."""
+    from allma_model.core.personality_development import controls
+
+    if len(message) > 600 or re.search(r'[`"«»“”\n]', message):
+        return None
+    found = []
+    for boundary in re.finditer(r'\s+e\s+|[.;]\s+', message, re.I):
+        parts = (message[:boundary.start()].strip(), message[boundary.end():].strip())
+        for code, style in (parts, parts[::-1]):
+            if literal_statement_reply(code) and controls(style):
+                found.append((code, style))
+    return found[0] if len(found) == 1 else None
+
+
+def compound_profile_question(message):
+    style = r'(?:quale stile preferisco|quali sono le mie preferenze di stile|come preferisco che tu risponda)'
+    if len(message) > 250:
+        return None
+    text = message.strip().rstrip(' ?')
+    for boundary in re.finditer(r'\s+e\s+', text, re.I):
+        parts = (text[:boundary.start()], text[boundary.end():])
+        for code, preference in (parts, parts[::-1]):
+            if _QUERY.fullmatch(code) and re.fullmatch(style, preference, re.I):
+                return code
+    return None
+
+
 def literal_code_reply(message, events):
     """Return (answer, source, evidence texts) or None to use normal reasoning.
 
@@ -96,10 +125,14 @@ def literal_code_reply(message, events):
     control_evidence = []
     for event_index, event in enumerate(events):
         text = event.content.strip()
-        if _request(text) is not None:
+        if _request(text) is not None or compound_profile_question(text) is not None:
             continue
         declaration = _DECLARATION.fullmatch(text)
         revocation = _REVOCATION.fullmatch(text)
+        if declaration is None and revocation is None and (compound := compound_profile_statement(text)):
+            text = compound[0]
+            declaration = _DECLARATION.fullmatch(text)
+            revocation = _REVOCATION.fullmatch(text)
         match = declaration or revocation
         if match is None or (declaration and _EXAMPLE.search(text)):
             uncertainties.extend((event_index,scope) for scope in _uncertain_scopes(text))

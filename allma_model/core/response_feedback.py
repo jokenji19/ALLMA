@@ -96,7 +96,9 @@ def _check_answer(core, question, event, history):
     from allma_model.utils.exact_calculation import calculation_reply
     from allma_model.utils.exact_text import text_count_reply
     from allma_model.utils.label_deduction import label_deduction_reply
-    from allma_model.utils.order_deduction import order_deduction_reply
+    from allma_model.utils.relational_reasoning import relational_reasoning_reply
+    from allma_model.utils.categorical_deduction import categorical_deduction_reply
+    from allma_model.utils.fact_verification import bundled_fact_reply, review_fact, target_for
     from allma_model.utils.price_comparison import price_comparison_reply
     from allma_model.utils.arrival_comparison import arrival_comparison_reply
     from allma_model.utils.spec_comparison import spec_comparison_reply
@@ -108,22 +110,38 @@ def _check_answer(core, question, event, history):
     from allma_model.utils.online_weather import weather_request
 
     original = event.content
-    computed = (order_deduction_reply(question, history) or label_deduction_reply(question, history)
+    computed = (relational_reasoning_reply(question, history)
+                or label_deduction_reply(question, history)
+                or categorical_deduction_reply(question)
                 or arrival_comparison_reply(question, history) or spec_comparison_reply(question, history)
                 or price_comparison_reply(question, history) or explicit_choice_reply(question))
     local = calculation_reply(question) or text_count_reply(question) or (computed[0] if computed else None)
     if local and local[1] in ('price_comparison_clarification', 'arrival_comparison_clarification',
-                              'spec_comparison_clarification'):
+                              'spec_comparison_clarification', 'deduction_clarification', 'deduction_limit'):
         return {'status': 'unresolved'}, None
     if local is None:
         candidate = grounded_reply(question, core.conversational_memory, event.user_id, core.user_profile)
         if candidate and candidate[1] == 'origin_identity':
             local = candidate
     if local and local[1] in ('verified_calculation', 'verified_text_count', 'verified_deduction', 'origin_identity'):
-        answer, source, _ = local
+        answer, source, evidence = local
+        metadata = {'source': source, 'knowledge_verified': True}
+        if computed and local is computed[0] and 'workspace' in computed[1]:
+            decision = computed[1]
+            metadata['decision'] = {key: decision[key] for key in ('source', 'outcome', 'workspace', 'precision')
+                                    if key in decision}
+            metadata['evidence'] = evidence
         status = 'supported' if normalize(answer) == normalize(original) else 'corrected'
-        return {'status': status, 'text': answer,
-                'metadata': {'source': source, 'knowledge_verified': True}}, None
+        return {'status': status, 'text': answer, 'metadata': metadata}, None
+
+    if target := target_for(question):
+        if reference := bundled_fact_reply(target, question):
+            (answer, source, _), review = reference
+            claim = review_fact(target, original)['status']
+            status = ('corrected' if claim == 'conflict' else
+                      'supported' if normalize(answer) == normalize(original) else 'evidence')
+            return {'status': status, 'text': answer, 'metadata': {'source': source,
+                'factual_status': 'supported_by_bundled_reference', 'reference_review': review}}, None
 
     service = core.public_references
     language = core._detect_language_request(question) or core._guess_language_code(question)

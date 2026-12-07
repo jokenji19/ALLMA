@@ -1304,6 +1304,23 @@ def test_chat_uses_fact_search_instead_of_an_irrelevant_encyclopedia_excerpt(cor
     core._llm.generate.assert_not_called()
 
 
+def test_online_passage_that_conflicts_with_a_local_fact_uses_independent_source(core, monkeypatch):
+    from allma_model.utils import searx_research
+
+    url = 'https://it.wikipedia.org/wiki/Muro_di_Berlino?oldid=11'
+    bad = '<html lang="it"><p>Il Muro di Berlino cadde il 9 novembre 1990.</p></html>'
+    search = Mock(return_value=iter([((url, 'text/html', bad), 'Muro di Berlino')]))
+    monkeypatch.setattr(searx_research, '_encyclopedia_pages', search)
+    core.public_references.configure(True, expanded=True)
+    reply = turn(core, core.start_conversation('synthetic'), 'Quando è caduto il Muro di Berlino?')
+    assert reply.is_valid and '1989' in reply.content and '1990' not in reply.content
+    assert reply.metadata['reference_review']['fact'] == 'berlin_wall'
+    assert reply.metadata['factual_status'] == 'supported_by_bundled_reference'
+    assert 'berlin.de' in reply.metadata['reference_review']['citation']['url']
+    search.assert_called_once()
+    core._llm.generate.assert_not_called()
+
+
 def test_explicit_fact_search_preserves_the_relation_in_the_enquiry(core, monkeypatch):
     from allma_model.utils import searx_research
 

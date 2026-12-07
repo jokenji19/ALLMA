@@ -74,7 +74,7 @@ def requested_sentence_count(request):
             return int(number) if number.isdigit() else _CHAT_NUMBERS[number.casefold()]
     if not re.search(r'\b(?:rispond\w*|spiega\w*|scrivi|restituisci|answer|respond|explain)\b', plain, re.I):
         return None
-    match = re.search(r'\b(?:in|con|usa|using)\s+(?:(?:esattamente|exactly)\s+)?(\d+|una|due|tre|quattro|cinque|one|two|three|four|five)\s+(?:frasi|frase|sentences|sentence)\b', plain, re.I)
+    match = re.search(r'\b(?:in|con|usa|using|scrivi)\s+(?:(?:esattamente|exactly)\s+)?(\d+|una|due|tre|quattro|cinque|one|two|three|four|five)\s+(?:frasi|frase|sentences|sentence)\b', plain, re.I)
     if not match or re.search(r'\b(?:non in|non con|non rispond\w*|non scrivi|almeno|massimo|circa|at least|at most)\b', plain, re.I):
         return None
     numbers = {'una':1,'due':2,'tre':3,'quattro':4,'cinque':5,'one':1,'two':2,'three':3,'four':4,'five':5}
@@ -130,7 +130,7 @@ def valid_sentence_count(text, count):
 
 _WORD_LIMIT = re.compile(
     r'(?:(?P<before>al massimo|in massimo|massimo|max(?:imum(?: de)?)?\.?|'
-    r'non pi[uù] di|non oltre|entro|at most|no more than|up to|'
+    r'non pi[uù] di|non oltre|non superare|entro|at most|no more than|up to|'
     r'como m[aá]ximo|m[aá]ximo(?: de)?|no m[aá]s de|au plus|pas plus de|'
     r'h[oö]chstens|nicht mehr als|at[eé]|no m[aá]ximo(?: de)?)\s+(?P<count>[1-9][0-9]{0,4})'
     r'|(?P<after_count>[1-9][0-9]{0,4}))\s+'
@@ -148,6 +148,9 @@ def requested_word_limit(request):
     plain = _contract_text(request)
     for match in reversed(list(_WORD_LIMIT.finditer(plain))):
         clause = re.split(r'[.!?;\n]', plain[:match.start()])[-1]
+        if ((match['before'] or '').casefold() == 'non superare'
+                and re.fullmatch(r'\s*(?:non usare|evita) (?:gli )?(?:elenchi|punti elenco) e\s+', clause, re.I)):
+            return int(match['count'])
         command = list(_WORD_COMMAND.finditer(clause))
         if command:
             before = clause[:command[-1].start()]
@@ -269,6 +272,13 @@ def invented_shared_experience(response, request):
     return False
 
 
+_PLURAL_SUBJECT = re.compile(
+    r'\b(?:i|gli|le|alcuni|alcune|questi|queste|quelli|quelle|entrambi|entrambe|tutti|tutte)\s+'
+    r'(?:[a-zà-ÿ]+\s+){0,3}[a-zà-ÿ]+[ie]'
+    r'(?:\s+(?:del|dello|della|dei|degli|delle|nel|nello|nella|nei|negli|nelle)\s+[a-zà-ÿ]+)?\s*$', re.I)
+_PLURAL_COMPLEMENT = re.compile(r'(?:(?:ancora|davvero|già|proprio|anche)\s+)*[a-zà-ÿ]+[ie]\b', re.I)
+
+
 def borrowed_user_experience(response, request):
     if invented_shared_experience(response, request):
         return True
@@ -288,10 +298,18 @@ def borrowed_user_experience(response, request):
             # "Ci sono / vi sono" is existential plural, not "io sono".
             # Scope this to the individual clause: a later personal claim
             # must still pass the normal attribution checks.
-            if re.match(r'sono\b', match[0], re.I) and re.search(r'\b(?:ci|vi)\s+$', before, re.I):
+            if match[0][:4].casefold() == 'sono' and re.search(r'\b(?:ci|vi)\s+$', before, re.I):
                 # Locative first person remains personal: "ci sono stata".
                 personal = re.match(r'(?:(?:già|mai|sempre|ancora|appena)\s+)*(?:io\b|\w+(?:ato|ata|uto|uta|ito|ita)\b)', match[1], re.I)
                 if not personal:
+                    continue
+            if match[0][:4].casefold() == 'sono' and _PLURAL_COMPLEMENT.match(match[1]):
+                # Require both an overt plural subject and a matching complement.
+                # A singular "sono stanca" or explicit "io sono" stays checked.
+                lead = text[max(0, match.start()-96):match.start()].replace('*', '').replace('_', '')
+                plural = _PLURAL_SUBJECT.search(lead)
+                if (plural and re.search(r'(?:^|[.!?:;\n]|\bche)\s*$', lead[:plural.start()])
+                        and not re.search(r'\b(?:io|tu|loro|lui|lei|che|e|o|ma|per|di|a|giorni|mesi|anni|mattine|sere)\b', plural[0], re.I)):
                     continue
             result.append(match[1])
         return result

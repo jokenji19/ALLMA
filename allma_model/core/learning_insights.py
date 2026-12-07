@@ -45,6 +45,9 @@ def response_origin(metadata, valid=True):
             'inference_error':('Errore di elaborazione','Si è verificato un errore durante la generazione.'),
             'context_limit':('Testo troppo lungo per il modello','Dividi il testo in parti più brevi o indica il passaggio da elaborare.'),
             'budget_exhausted':('Limite di elaborazione','La generazione ha raggiunto il limite senza una risposta utilizzabile.'),
+            'required_answer_incomplete':('Conclusione incompleta','L’elaborazione si è fermata prima di una risposta completa nel formato richiesto.'),
+            'reasoning_answer_type':('Conclusione da precisare','Il testo non forniva il tipo di risposta richiesto.'),
+            'reasoning_precision':('Precisione da chiarire','Il testo attribuiva al risultato una precisione maggiore di quella delle premesse.'),
             'subject_mismatch':('Risposta non validata','Il tentativo non distingueva correttamente le persone o le esperienze descritte.'),
             'identity_conflict':('Risposta non validata','Il tentativo non rispettava l’identità di ALLMA.'),
             'unsupported_personal_claim':('Risposta non validata','Il tentativo attribuiva ad ALLMA un’esperienza personale senza riscontro.'),
@@ -53,11 +56,28 @@ def response_origin(metadata, valid=True):
         if reason in failures:
             label,detail=failures[reason]
             return {'kind':'incomplete','label':label,'detail':detail,'reason':reason}
+        if reason == 'factual_conflict':
+            claim = (meta.get('turn_review') or {}).get('factual_claim') or {}
+            return {'kind': 'incomplete', 'label': 'Affermazione in conflitto con la fonte',
+                'detail': 'Il testo conteneva un’affermazione in disaccordo con la fonte indicata.',
+                'reason': reason, 'citation': claim.get('citation')}
         return {'kind':'incomplete','label':'Risposta non validata',
             'detail':'La risposta non ha superato tutti i controlli; non è conoscenza verificata.'}
     if source == 'vision_model':
         return {'kind': 'vision_model', 'label': 'Dalla foto · sul dispositivo',
                 'detail': 'Qwen ha interpretato l’immagine allegata. Alcuni dettagli possono essere incerti.'}
+    if source == 'deduction_clarification':
+        return {'kind':'computation','label':'Dato da chiarire',
+                'detail':'ALLMA ha individuato una proprietà o un insieme di valori ancora da specificare.'}
+    if source == 'reasoning_clarification':
+        return {'kind':'computation','label':'Dato da chiarire',
+                'detail':'ALLMA ha chiesto un chiarimento sulla premessa rimasta aperta.'}
+    if source == 'deduction_limit':
+        return {'kind':'computation','label':'Verifica parziale',
+                'detail':'Il compito supera i limiti del controllo locale disponibile.'}
+    if source == 'verified_text_transform':
+        return {'kind':'computation','label':'Testo trasformato',
+                'detail':'ALLMA ha applicato al testo la trasformazione che hai chiesto.'}
     if source in {'verified_calculation','verified_text_count'} and meta.get('knowledge_verified') is True:
         detail = 'Il risultato è stato calcolato da uno strumento di ALLMA, senza affidarlo alla generazione del modello.'
         calculation = (meta.get('decision') or {}).get('source')
@@ -73,12 +93,31 @@ def response_origin(metadata, valid=True):
         deduction = (meta.get('decision') or {}).get('source')
         if deduction == 'strict_order':
             detail = 'ALLMA ha verificato le relazioni di ordine indicate nella domanda.'
+        elif deduction == 'binary_relations':
+            detail = 'ALLMA ha verificato le uguaglianze, le differenze e gli stati indicati nelle premesse.'
+        elif deduction == 'mixed_relations':
+            detail = 'ALLMA ha collegato ordine e stati alle premesse della conversazione.'
+        elif deduction == 'linear_equation':
+            precision = (meta.get('decision') or {}).get('precision')
+            if precision == 'approximate':
+                return {'kind':'computation','label':'Stima dalle premesse',
+                        'detail':'Il calcolo conserva l’approssimazione indicata nella domanda.'}
+            if precision == 'interval':
+                return {'kind':'computation','label':'Intervallo calcolato',
+                        'detail':'ALLMA ha verificato entrambi i limiti a partire dall’intervallo indicato.'}
+            detail = 'ALLMA ha risolto l’equazione a partire dalle operazioni indicate e controllato l’esito.'
         elif deduction == 'explicit_choice':
             detail = 'ALLMA ha confrontato i requisiti con le caratteristiche dichiarate per ciascuna opzione.'
+        elif deduction == 'categorical_counterexample':
+            detail = 'ALLMA ha verificato se le due premesse possono essere vere anche quando la conclusione è falsa.'
         return {'kind':'computation','label':'Deduzione verificata','detail':detail}
     saved = source == 'saved_reference_recall'
     identifier = {'save_id': meta['reference_save_id']} if meta.get('reference_save_id') else {}
     evidence = meta.get('reference_review') or {}
+    if source == 'local_science_reference':
+        return {'kind': 'local_science', 'label': 'Da una fonte in ALLMA',
+            'detail': 'Spiegazione preparata a partire dalla fonte indicata e disponibile sul dispositivo.',
+            'citation': evidence.get('citation')}
     if source == 'research_choices' and isinstance(evidence.get('choices'), dict):
         focus = evidence['choices']
         return {'kind': 'research_choices', 'choices': focus.get('choices'), 'offline': focus.get('offline')}
@@ -129,12 +168,20 @@ def response_origin(metadata, valid=True):
                 'citation':citation, 'coverage':evidence.get('coverage'), **identifier}
     if source == 'saved_reference_lookup':
         return {'kind':'system','label':'Archivio delle fonti','detail':'Ricerca eseguita nelle informazioni salvate sul dispositivo.'}
+    if source in {'compound_profile_control', 'compound_profile_recall', 'compound_profile_origin'}:
+        return {'kind': 'memory', 'label': 'Dichiarazioni e preferenze',
+            'detail': 'Il codice viene dalla cronologia delle tue dichiarazioni. Lo stile viene dalle preferenze esplicite del tuo profilo.'}
     if source in {'literal_user_memory','personal_fact','personal_fact_memory','personal_fact_recall','user_declaration','user_profile'}:
         return {'kind':'memory','label':'Ricordo riferito da te',
             'detail':'Proviene dalle tue dichiarazioni conservate. È un ricordo di ciò che hai riferito, non una verifica indipendente del fatto.'}
     if source in {'learned_recall','confirmed_answer_recall'}:
         return {'kind':'learned','label':'Risposta appresa',
             'detail':'È una risposta già confermata nei precedenti scambi, recuperata senza una nuova generazione. La conferma personale non prova la verità universale.'}
+    if meta.get('factual_status') == 'partially_supported':
+        claim = (meta.get('turn_review') or {}).get('factual_claim') or {}
+        return {'kind': 'fact_review', 'label': 'Riscontro parziale',
+            'detail': 'La fonte sostiene un’affermazione della risposta. Gli altri passaggi restano da verificare.',
+            'citation': claim.get('citation')}
     review = meta.get('turn_review')
     if source == 'model_revised' or (source == 'model_generated' and isinstance(review,dict)
                                    and review.get('repair_status') == 'accepted'):
@@ -154,7 +201,7 @@ def response_origin(metadata, valid=True):
         return {'kind':'model','label':'Generata dal modello',
             'detail':('Il modello ha formulato la risposta usando anche il contesto recuperato. ' if memory_used else
                 'Il modello ha formulato la risposta nel contesto della conversazione. ')+
-                'Questo non equivale a una verifica indipendente di ciò che afferma.'+search_note}
+                'Le affermazioni restano da verificare.'+search_note}
     if source in {'identity_core','origin_identity'}:
         return {'kind':'identity','label':'Identità di ALLMA', 'detail':'Proviene dal nucleo identitario stabile.'}
     if source in {'project_origin', 'project_origin_explanation'}:

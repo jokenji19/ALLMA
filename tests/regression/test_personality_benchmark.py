@@ -17,7 +17,7 @@ def test_personality_benchmark_checks_canonical_state_reload_and_actual_prompt(t
     monkeypatch.chdir(tmp_path);(tmp_path/'isolated').mkdir()
     brain=ALLMACore(mobile_mode=True,db_path=str(tmp_path/'isolated'/'core.db'))
     brain._ensure_mobile_llm=lambda:None
-    brain._llm=MemoryProbeEngine('La luce del sole cambia direzione nelle gocce e si separa nei colori.')
+    brain._llm=MemoryProbeEngine('La grandine si forma quando le gocce d’acqua congelano nelle nubi temporalesche.')
     brain._llm.generate=Mock(wraps=brain._llm.generate)
     bench=CognitiveBenchmark(profile='personality');bench.brain=brain;bench._owned=True
     brain._capture_synthetic_candidates=True

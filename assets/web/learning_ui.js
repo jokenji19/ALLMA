@@ -394,10 +394,11 @@
         summary.textContent = 'Origine'; summary.setAttribute('aria-label', 'Origine: ' + origin.label);
         text.textContent = origin.label + '. ' + origin.detail;
         details.append(summary, text);
-        if (origin.kind === 'weather' || origin.kind === 'web_search') {
+        if (['weather', 'web_search', 'local_science', 'fact_review'].includes(origin.kind)
+                || (origin.kind === 'incomplete' && origin.reason === 'factual_conflict' && origin.citation)) {
             const badge=document.createElement('span');badge.className='message-reference-badge';
             badge.textContent=origin.label;wrapper.append(badge);
-            const sources = origin.kind==='weather' ? [origin.citation] : origin.sources;
+            const sources = origin.kind==='web_search' ? origin.sources : [origin.citation];
             for (const [index, row] of (Array.isArray(sources)?sources.slice(0,3):[]).entries()) {
                 if (!row || typeof row.title !== 'string' || typeof row.url !== 'string') continue;
                 let url;

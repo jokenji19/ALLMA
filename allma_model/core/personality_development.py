@@ -145,6 +145,11 @@ def evolve(state,user_id,event_id,text):
     if not user_id or not event_id or not isinstance(text,str):
         raise ValueError('Attributed stored interaction required')
     control=controls(text)
+    if control is None and re.search(r'\bcodice\b', text, re.I):
+        from allma_model.utils.literal_recall import compound_profile_statement
+        compound = compound_profile_statement(text)
+        if compound:
+            control = controls(compound[1])
     requested=current_requests(text) if not control else {}
     # A repeated need for listening is not evidence that listening was useful.
     # Support defaults require explicit declarations or assessed outcomes.
@@ -363,11 +368,17 @@ def history_eligible(record):
     if metadata.get('source')=='personality_response_feedback':
         return False
     role = read('role',metadata.get('role'))
-    if role == 'user' and controls(read('content','')):
-        return False
+    if role == 'user':
+        text = read('content', '')
+        if controls(text):
+            return False
+        if re.search(r'\bcodice\b', text, re.I):
+            from allma_model.utils.literal_recall import compound_profile_statement
+            if compound_profile_statement(text):
+                return False
     return not (role == 'assistant' and metadata.get('source') in
                 ('personality_style_control','personality_style_summary','personality_self_description',
-                 'personality_development_explanation'))
+                 'personality_development_explanation', 'compound_profile_control', 'compound_profile_recall'))
 
 
 def describe(expression,growth):

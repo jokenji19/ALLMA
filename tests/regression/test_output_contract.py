@@ -1,5 +1,23 @@
 from unittest.mock import Mock
 import pytest
+
+
+def test_overt_plural_is_not_a_borrowed_experience():
+    prompt = ('Tutti i tulipani del giardino sono rossi. Alcuni oggetti rossi sono vasi. '
+              'Possiamo concludere che alcuni tulipani sono vasi?')
+    assert not borrowed_user_experience('No. Non si può dedurre che alcuni tulipani sono vasi.', prompt)
+    assert not borrowed_user_experience('**Premessa 1:** Tutti i tulipani del giardino sono rossi.', prompt)
+    assert not borrowed_user_experience('I piccoli animali sono mammiferi.', 'I piccoli animali sono mammiferi?')
+    assert borrowed_user_experience('Con gli amici sono felice.', 'Con gli amici sono felice.')
+    assert borrowed_user_experience('Tutti i giorni sono felice.', 'Tutti i giorni sono felice.')
+    assert borrowed_user_experience('I fiori sono rossi. Io sono triste per il trasloco.', 'Sono triste per il trasloco.')
+
+
+def test_exact_sentence_count_and_separate_word_limit_are_detected():
+    from allma_model.utils.output_contract import requested_sentence_count, requested_word_limit
+    request = 'Scrivi esattamente tre frasi in italiano sulla RAM. Non usare elenchi e non superare 55 parole.'
+    assert requested_sentence_count(request) == 3
+    assert requested_word_limit(request) == 55
 from allma_model.utils.output_contract import requested_contract, valid_contract, borrowed_user_experience
 
 

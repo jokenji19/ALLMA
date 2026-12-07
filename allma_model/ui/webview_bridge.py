@@ -136,6 +136,9 @@ class WebViewBridge:
                                 if action in ('list_models', 'apply_model'):
                                     self.bridge.handle_model_action(action, effective_val.get('key'), effective_val.get('request'))
                                     return
+                                if action == 'read_battery_power':
+                                    self.bridge.handle_battery_power(effective_val.get('request'))
+                                    return
                                 if action == 'cancel_benchmark':
                                     bench = getattr(self.bridge, 'active_benchmark', None)
                                     if bench is not None:
@@ -146,7 +149,7 @@ class WebViewBridge:
                                         return
                                     self.bridge.benchmark_running = True
                                     profile = effective_val.get('profile', 'quick')
-                                    if profile not in ('quick', 'historical', 'extended', 'comparison', 'reasoning', 'support', 'support_roles', 'support_reasoning', 'support_natural', 'operational', 'tool_learning', 'relational', 'perception', 'context_fit', 'context_inference', 'delivery_inference', 'reasoning_diagnostic', 'reasoning_followup', 'reasoning_validation', 'learning_evolution', 'long_session', 'runtime_followup', 'turn_reasoning', 'turn_revision', 'checkin', 'public_references', 'internet_chat', 'memory_recovery', 'recall_storage', 'incremental_storage', 'long_history', 'preservation', 'idle_runtime', 'learning_storage', 'goal_continuity', 'goal_planning', 'plan_experience', 'plan_transfer', 'plan_review', 'plan_comparison', 'dialogue_recovery', 'dialogue', 'growth', 'decider', 'memory', 'memory_contract', 'memory_recall', 'memory_lifecycle', 'memory_personal', 'memory_dialogue', 'greeting', 'greeting_closure', 'personality', 'personality_feedback'):
+                                    if profile not in ('quick', 'historical', 'extended', 'comparison', 'reasoning', 'support', 'support_roles', 'support_reasoning', 'support_natural', 'operational', 'tool_learning', 'relational', 'perception', 'context_fit', 'context_inference', 'delivery_inference', 'reasoning_diagnostic', 'reasoning_followup', 'reasoning_validation', 'learning_evolution', 'long_session', 'energy_comparison', 'runtime_followup', 'turn_reasoning', 'turn_revision', 'checkin', 'public_references', 'internet_chat', 'memory_recovery', 'recall_storage', 'incremental_storage', 'long_history', 'preservation', 'idle_runtime', 'learning_storage', 'goal_continuity', 'goal_planning', 'plan_experience', 'plan_transfer', 'plan_review', 'plan_comparison', 'dialogue_recovery', 'dialogue', 'growth', 'decider', 'memory', 'memory_contract', 'memory_recall', 'memory_lifecycle', 'memory_personal', 'memory_dialogue', 'greeting', 'greeting_closure', 'personality', 'personality_feedback'):
                                         profile = 'quick'
                                     print("🧪 UI Trigger: Starting Benchmark...")
                                     
@@ -243,6 +246,9 @@ class WebViewBridge:
                                                 from allma_model.llm.cancellation_diagnostics import RuntimeFollowupRun
                                                 bench = RuntimeFollowupRun()
                                                 bench.voice_probe = getattr(getattr(app, 'chat_screen', None), 'tts', None)
+                                            elif profile == 'energy_comparison':
+                                                from allma_model.llm.energy_comparison import EnergyComparisonRun
+                                                bench = EnergyComparisonRun()
                                             elif profile == 'long_session':
                                                 from allma_model.llm.endurance import LongSessionRun
                                                 bench = LongSessionRun()
@@ -313,18 +319,19 @@ class WebViewBridge:
                                             completion = ("Telefono caldo; prova fermata e report salvato" if bench.manifest.get('stop_reason') == 'thermal_pause' else "Benchmark interrotto; report parziale salvato" if bench.manifest.get('cancelled') else "Benchmark completato; valuta le risposte nel report")
                                             Clock.schedule_once(lambda dt, msg=completion: app.show_toast(msg))
                                             
-                                            # SHARE REPORT (Instead of Chat)
-                                            try:
-                                                with open(bench.report_path, 'r', encoding='utf-8') as f:
-                                                    report_content = f.read()
+                                            if profile != 'energy_comparison':
+                                                # SHARE REPORT (Instead of Chat)
+                                                try:
+                                                    with open(bench.report_path, 'r', encoding='utf-8') as f:
+                                                        report_content = f.read()
                                                 
-                                                short_summary = "📊 **Benchmark Cognitivo ALLMA**\n\n" + report_content
+                                                    short_summary = "📊 **Benchmark Cognitivo ALLMA**\n\n" + report_content
                                                 
-                                                # Trigger Native Share Sheet
-                                                Clock.schedule_once(lambda dt: self.bridge.share_text_content(short_summary), 1.0)
+                                                    # Trigger Native Share Sheet
+                                                    Clock.schedule_once(lambda dt: self.bridge.share_text_content(short_summary), 1.0)
                                                 
-                                            except Exception as read_e:
-                                                print(f"Failed to read/share report: {read_e}")
+                                                except Exception as read_e:
+                                                    print(f"Failed to read/share report: {read_e}")
                                             
                                             # Close UI (fade out)
                                             self.bridge.update_benchmark_ui(100, 100, "Fermato per temperatura" if bench.manifest.get('stop_reason') == 'thermal_pause' else "Interrotto" if bench.manifest.get('cancelled') else "Completato!")
@@ -1023,6 +1030,25 @@ class WebViewBridge:
             from allma_model.ui.system_notifications import SystemNotifications
             self._notification_manager = SystemNotifications(Path(self.core.db_path).resolve().parent/'notifications.json')
         return self._notification_manager
+
+    def handle_battery_power(self, request):
+        if (type(request) is not int or not 0 < request < 2**31
+                or not self.is_android or not getattr(self.core, '_foreground', False)):
+            return
+        now = time.monotonic()
+        if now-getattr(self, '_last_power_diagnostic', 0) < .8 or getattr(self, '_power_diagnostic_busy', False):
+            return
+        self._last_power_diagnostic = now
+        self._power_diagnostic_busy = True
+
+        def capture():
+            try:
+                sample = self.core.system_monitor.battery_power_sample()
+                self.execute_js('window.receiveBatteryPower?.(' + json.dumps(request) + ',' + json.dumps(sample) + ')')
+            finally:
+                self._power_diagnostic_busy = False
+
+        threading.Thread(target=capture, daemon=True).start()
 
     def handle_decider_action(self, action, enabled=None):
         runtime = None

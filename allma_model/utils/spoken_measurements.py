@@ -142,7 +142,8 @@ def _cardinal(text, language):
     return thousand + hundred + tail
 
 
-def _number(text, language):
+def parse_spoken_number(text, language):
+    """Consume one complete cardinal expression in the specified language."""
     text = ' '.join(_fold(text).split())
     if _NUMERIC.fullmatch(text):
         return Decimal(text.replace(',', '.'))
@@ -186,7 +187,7 @@ def normalize_measurements(text, language):
             if word.start() > start and not text[word.start() - 1].isspace():
                 continue
             phrase = text[word.start():unit_match.start()].strip()
-            value = _number(phrase, language)
+            value = parse_spoken_number(phrase, language)
             if value is None or (suffix and value != value.to_integral_value()):
                 continue
             if suffix:

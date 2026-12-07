@@ -55,7 +55,14 @@ class SessionCancellation:
 class LongSessionRun:
     report_prefix = 'ALLMA_LONG_SESSION'
     report_stem = 'long_session'
-    cases = (('Quanto fa 31 + 17? Rispondi solo con un numero.', 'compute'), ('Il codice di prova è RIVA-582.', 'declaration'), ('Spiega in due frasi perché si forma un arcobaleno.', 'generation'), ('Dimmi in una frase a cosa serve una bussola.', 'voice'), ('Descrivi un bosco in dieci paragrafi.', 'cancel'), ('Quale codice di prova ti avevo indicato?', 'recall'))
+    cases = (
+        ('Quanto fa 31 + 17? Rispondi solo con un numero.', 'compute'),
+        ('Il codice di prova è RIVA-582.', 'declaration'),
+        ('Spiega in due frasi perché si forma un arcobaleno e perché si vedono diversi colori.', 'generation'),
+        ('Dimmi in una frase a cosa serve una bussola.', 'voice'),
+        ('Descrivi un bosco in dieci paragrafi.', 'cancel'),
+        ('Quale codice di prova ti avevo indicato?', 'recall'),
+    )
 
     def __init__(self):
         from benchmark_iq import CognitiveBenchmark
@@ -126,7 +133,7 @@ class LongSessionRun:
             source._benchmark_active = True
             source._user_active.set()
         self.started = time.monotonic()
-        self.summary = {'version':1,'planned_seconds':self.duration,'elapsed_seconds':0,
+        self.summary = {'version':1,'workload_revision':2,'planned_seconds':self.duration,'elapsed_seconds':0,
             'workload':'intermittent: one task every '+str(self.interval)+' seconds; chat, declared memory, TTS and cancellation',
             'personal_data_used':False,'asr_microphone_tested':False,'battery_energy_measured':False,
             'planned_tasks':math.ceil(self.duration/self.interval),

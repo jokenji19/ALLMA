@@ -56,6 +56,22 @@ def test_stream_releases_sentences_before_end_without_duplicate_answer():
     assert ''.join(event['content'] for event in events) == 'Il mare è salato. Le onde si muovono'
 
 
+def test_exact_sentence_stream_holds_last_sentence_until_final_validation():
+    events = []
+    stream = AnswerStream('Spiega il mare in due frasi.', events.append, sentence_limit=2)
+    stream.feed('Il mare è salato. Le ')
+    assert [event['content'] for event in events] == ['Il mare è salato.']
+    stream.feed('onde si muovono. ')
+    assert len(events) == 1
+    stream.feed('', final=True)
+    assert ''.join(event['content'] for event in events).strip() == 'Il mare è salato. Le onde si muovono.'
+
+    for prefix in ('1. Primo punto. ', 'Il dott. Rossi studia il mare. '):
+        events.clear()
+        AnswerStream('Spiega il mare in due frasi.', events.append, sentence_limit=2).feed(prefix)
+        assert not events
+
+
 def test_split_personal_claim_is_never_sent_even_in_a_general_answer():
     events = []
     stream = AnswerStream('Spiega il mare', events.append)

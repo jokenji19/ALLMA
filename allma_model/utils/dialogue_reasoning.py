@@ -13,9 +13,10 @@ from .dialogue_recovery import explanation_request
 
 VERSION = 11
 REPAIRABLE = frozenset({'dialogue_repetition', 'subject_mismatch', 'format_mismatch',
-    'unbacked_source_claim', 'instruction_echo', 'internal_commentary', 'repetition',
+    'unbacked_source_claim', 'factual_conflict', 'instruction_echo', 'internal_commentary', 'repetition',
     'identity_conflict', 'unsupported_personal_claim', 'empty_answer', 'insufficient_progress',
-    'resume_constraint_conflict', 'resume_constraint_missing'})
+    'resume_constraint_conflict', 'resume_constraint_missing', 'reasoning_answer_type',
+    'reasoning_precision', 'required_answer_incomplete'})
 _NAMED_ROLE = re.compile(
     r'\b(?:un[ao]?|an?)\s+(?P<role>[^\W\d_]+)\s+'
     r'(?:di nome|(?:chiamat|llamad)[oa]|named|called)\s+(?P<name>[^\W\d_]+)\b', re.I)
@@ -391,6 +392,12 @@ class TurnWorkspace:
         # when native context packing removes older dialogue pairs.
         messages.extend(native_history[-2:] if self.purpose == 'reaction' else users[-3:])
         task = current_request or self.model_request(include_covered=True)
+        if 'reasoning_answer_type' in issue:
+            task += '\nDai lo stato richiesto nella prima frase. Se resta incerto, spiega quale dato manca.'
+        if 'reasoning_precision' in issue:
+            task += '\nConserva nella conclusione l’approssimazione o l’intervallo indicato nelle premesse.'
+        if 'required_answer_incomplete' in issue:
+            task += '\nConsegna prima la conclusione e completa il formato richiesto entro il budget.'
         if candidate and 'resume_constraint_missing' in issue:
             missing = self.missing_corrected_roles(candidate)
             if missing:

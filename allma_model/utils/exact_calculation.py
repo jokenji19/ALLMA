@@ -5,6 +5,24 @@ import re
 from .exact_request import split_exact_request
 
 
+def terminating_decimal(value):
+    denominator = value.denominator
+    twos = fives = 0
+    while denominator % 2 == 0:
+        denominator //= 2
+        twos += 1
+    while denominator % 5 == 0:
+        denominator //= 5
+        fives += 1
+    places = max(twos, fives)
+    if denominator != 1 or places > 12:
+        return None
+    scaled = abs(value.numerator) * (10**places) // value.denominator
+    digits = str(scaled).zfill(places + 1)
+    text = digits if places == 0 else (digits[:-places] + '.' + digits[-places:]).rstrip('0').rstrip('.')
+    return ('-' if value < 0 else '') + text
+
+
 def calculation_reply(message):
     envelope = split_exact_request(message)
     if envelope is None:
@@ -46,17 +64,9 @@ def calculation_reply(message):
                 raise ValueError('Number too large')
             return value
         value=evaluate(tree.body)
-        denominator=value.denominator
-        twos=fives=0
-        while denominator%2==0: denominator//=2;twos+=1
-        while denominator%5==0: denominator//=5;fives+=1
-        places=max(twos,fives)
-        if denominator!=1 or places>12:
+        text = terminating_decimal(value)
+        if text is None:
             return None  # Never label a rounded or repeating decimal as exact.
-        scaled=abs(value.numerator)*(10**places)//value.denominator
-        digits=str(scaled).zfill(places+1)
-        text=digits if places==0 else (digits[:-places]+'.'+digits[-places:]).rstrip('0').rstrip('.')
-        text = ('-' if value<0 else '')+text
         return ('{"risultato":'+text+'}' if output == 'json' else text,'verified_calculation',[])
     except ZeroDivisionError:
         text = 'La divisione per zero non è definita.'

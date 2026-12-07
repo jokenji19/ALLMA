@@ -147,7 +147,7 @@ def seed(core):
 
 
 @pytest.mark.parametrize('question,language', [
-    ('Come si forma un arcobaleno?', 'it'), ('How does a rainbow form?', 'en'), ('¿Cómo se forma un arcoíris?', 'es'),
+    ('Come si forma un arcobaleno doppio?', 'it'), ('How does a rainbow form?', 'en'), ('¿Cómo se forma un arcoíris?', 'es'),
     ('Comment se forme un arc-en-ciel ?', 'fr'), ('Was ist ein Regenbogen?', 'de'), ('Como se forma um arco-íris?', 'pt'),
     ('Как образуется радуга?', 'ru'), ('كيف يتشكل قوس قزح؟', 'ar'), ('什么是彩虹？', 'zh'), ('虹とは何ですか？', 'ja'),
 ])
@@ -429,6 +429,97 @@ def test_order_changes_in_chat(core):
         assert reply.metadata['decision']['outcome'] == expected
         assert reply.metadata['generation']['llm_used'] is False
     core._llm.generate.assert_not_called()
+
+
+def test_complete_order_and_revised_premise_bypass_the_model_in_chat(core):
+    uid = 'test-owner'
+    cid = core.start_conversation(uid)
+    reply = core.process_message(uid, cid,
+        'La tappa Iride viene prima di Vela. Cerchio segue Vela. '
+        'Nebbia è prima di Iride. Disponi le quattro tappe in base alle premesse.')
+    decision = reply.metadata['decision']
+    assert reply.is_valid and decision['outcome'] == 'unique_order'
+    assert 'Nebbia → Iride → Vela → Cerchio' in reply.content
+    assert reply.metadata['generation']['llm_used'] is False
+    assert decision['proof'][-1] == {'before': 'Vela', 'after': 'Cerchio', 'premise': 'Cerchio segue Vela'}
+
+    changed = core.process_message(uid, cid, 'In realtà Iride segue Vela.')
+    assert changed.metadata['decision']['outcome'] == 'ambiguous_order'
+    assert changed.metadata['generation']['llm_used'] is False
+    core._llm.generate.assert_not_called()
+
+
+def test_binary_state_deduction_and_revision_bypass_the_model_in_chat(core):
+    uid = 'test-owner'
+    cid = core.start_conversation(uid)
+    first = core.process_message(uid, cid,
+        'Due interruttori logici R e S sono diversi. T e S sono uguali. '
+        'T è acceso. Quale tra R e S è spento? Scrivi solo la lettera.')
+    assert first.content == 'R'
+    assert first.metadata['decision']['proof'] == ['T è acceso', 'T e S sono uguali', 'R e S sono diversi']
+    assert first.metadata['generation']['llm_used'] is False
+    correction = core.process_message(uid, cid, 'In realtà T è spento.')
+    assert correction.content == 'S'
+    assert correction.metadata['decision']['states'] == {'R': 'acceso', 'S': 'spento'}
+    assert correction.metadata['generation']['llm_used'] is False
+    core._llm.generate.assert_not_called()
+
+
+def test_composed_reasoning_and_equation_use_workspaces_in_normal_chat(core):
+    uid = 'test-owner'
+    cid = core.start_conversation(uid)
+    mixed = ('Nebbia precede Iride. Iride precede Vela. Vela e Rame condividono lo stesso stato. Rame è spento. '
+             'Qual è lo stato dell’ultimo?')
+    equation = ('Una macchina moltiplica un numero per 3. Poi sottrae 2. '
+                'Si ottiene 10. Qual era il numero iniziale? Scrivi solo il numero.')
+    for text, source, answer in (
+        (mixed, 'mixed_relations', 'Vela e il suo stato è spento'),
+        ('In realtà Rame è acceso.', 'mixed_relations', 'Vela e il suo stato è acceso'),
+        (equation, 'linear_equation', '4'),
+        ('Anzi il risultato è 16.', 'linear_equation', '6'),
+    ):
+        reply = core.process_message(uid, cid, text)
+        assert reply.is_valid and answer in reply.content
+        assert reply.metadata['generation']['llm_used'] is False
+        decision = reply.metadata['decision']
+        assert decision['source'] == source and decision['workspace']['proof']
+    core._llm.generate.assert_not_called()
+
+
+def test_chat_repairs_an_incomplete_wrong_answer_before_delivery(core):
+    text = ('A precede B solo se piove e tira vento. B precede C. C ha lo stesso stato di D. D è acceso. '
+            'Qual è lo stato dell’ultimo?')
+    cid = core.start_conversation('test-owner')
+    core._llm.generate.side_effect = [
+        'Lo stato dell’ultimo è B. Il passaggio successivo riguarda',
+        'Non si può determinare lo stato dell’ultimo con queste premesse.',
+    ]
+    core._llm.get_generation_meta.side_effect = lambda key: {
+        'finish_reason':'stop' if key.endswith(':revision') else 'length',
+    }
+    delivered = []
+    answer = core.process_message('test-owner',cid,text,stream_callback=delivered.append)
+    review = answer.metadata['turn_review']
+    assert set(review['initial_issues']) >= {'reasoning_answer_type','required_answer_incomplete'}
+    assert review['repair_status'] == 'accepted' and review['attempts'] == 2
+    assert answer.is_valid and answer.metadata['generation']['status'] == 'completed'
+    assert all('è B' not in event['content'] for event in delivered)
+    assert core._llm.generate.call_count == 2
+
+
+def test_chat_asks_about_the_unparsed_premise_after_a_second_truncated_answer(core):
+    text = ('A precede B solo se piove e tira vento. B precede C. D è acceso. '
+            'Qual è lo stato dell’ultimo?')
+    cid = core.start_conversation('test-owner')
+    core._llm.generate.side_effect = ['C è acceso. La condizione decisiva', 'C è acceso. Per inferirlo bisogna']
+    core._llm.get_generation_meta.return_value = {'finish_reason': 'length'}
+    answer = core.process_message('test-owner',cid,text)
+    assert answer.is_valid and 'A precede B solo se piove e tira vento' in answer.content
+    assert answer.content.endswith('?') and 'C è acceso' not in answer.content
+    assert answer.metadata['generation']['status'] == 'reasoning_clarification'
+    assert answer.metadata['source'] == 'reasoning_clarification' and not answer.metadata['knowledge_verified']
+    assert 'response_feedback_id' not in answer.metadata
+    assert core._llm.generate.call_count == 2
 
 
 @pytest.mark.parametrize('draft', [

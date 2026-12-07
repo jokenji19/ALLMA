@@ -49,9 +49,9 @@ def test_operational_router_skips_unrelated_personal_retrieval(core):
     conversation=core.start_conversation('u')
     core.decision_runtime.route=Mock(return_value={'status':'selected','choice':'reason','total_ms':1})
     core.conversational_memory.vector_engine=Mock()
-    core._llm=Mock();core._llm.generate.return_value='Un arcobaleno si forma quando la luce attraversa le gocce d’acqua.'
+    core._llm=Mock();core._llm.generate.return_value='La grandine si forma quando gocce d’acqua congelano nelle nubi temporalesche.'
     core._llm.get_generation_meta.return_value={'finish_reason':'stop'}
-    result=core.process_message('u',conversation,'Spiega come si forma un arcobaleno.')
+    result=core.process_message('u',conversation,'Spiega come si forma la grandine.')
     core.decision_runtime.route.assert_called_once()
     core.conversational_memory.vector_engine.search.assert_not_called()
     assert result.metadata['decision']['choice']=='reason'
@@ -1188,7 +1188,7 @@ def test_general_query_does_not_inject_device_sensors(core):
     core._llm.generate.return_value = 'Una spiegazione breve.'
     time_tool, battery_tool = Mock(return_value='ORA_PRIVATA'), Mock(return_value='BATTERIA_PRIVATA')
     core.ALLOWED_TOOLS = {'SYSTEM_TIME':time_tool,'READ_BATTERY':battery_tool}
-    core.process_message('u',conversation,'Spiega come si forma un arcobaleno')
+    core.process_message('u',conversation,'Spiega come si forma la grandine')
     time_tool.assert_not_called()
     battery_tool.assert_not_called()
     prompt=core._llm.generate.call_args.kwargs['prompt']
@@ -1342,7 +1342,8 @@ def test_counting_premise_does_not_replace_correct_stream_with_subject_notice(co
     core._llm.get_generation_meta.return_value = {'finish_reason': 'stop'}
     events = []
     response = core.process_message('count-test', conversation,
-        'In una scatola ci sono 7 palline. Ne tolgo 2. Quante rimangono?', stream_callback=events.append)
+        'In una scatola ci sono 7 palline. Ne tolgo 2. Quante rimangono? Spiega il passaggio a parole.',
+        stream_callback=events.append)
     assert response.content == answer and response.is_valid
     assert response.metadata['generation']['status'] == 'completed'
     assert all('Non sono riuscita' not in e['content'] for e in events if e['type'] == 'answer')
@@ -1615,6 +1616,170 @@ def test_core_restart_retains_revocation_and_requires_explicit_reauthorization(c
         restored.close()
 
 
+def test_compound_profile_recall_preserves_independent_revocations_after_restart(core):
+    from allma_model.core.allma_core import ALLMACore
+    from allma_model.utils.literal_recall import compound_profile_statement
+
+    declaration = 'Il mio codice di prova è NORA-731 e preferisco risposte brevi.'
+    question = 'Qual era il mio codice di prova e quale stile preferisco?'
+    assert compound_profile_statement('Se ' + declaration) is None
+    assert compound_profile_statement('«' + declaration + '»') is None
+    core._ensure_mobile_llm = Mock(side_effect=AssertionError('The profile does not need the model'))
+    cid = core.start_conversation('u')
+    saved = core.process_message('u', cid, declaration)
+    assert saved.is_valid and saved.metadata['source'] == 'compound_profile_control'
+    core.close()
+
+    restored = ALLMACore(mobile_mode=True, db_path=core.db_path)
+    restored._ensure_mobile_llm = core._ensure_mobile_llm
+    try:
+        cid = restored.start_conversation('u')
+        recalled = restored.process_message('u', cid, question)
+        assert recalled.metadata['source'] == 'compound_profile_recall'
+        assert 'NORA-731' in recalled.content and 'risposte brevi' in recalled.content
+        provenance = restored.process_message('u', cid, 'Da dove provengono queste informazioni?')
+        assert provenance.metadata['source'] == 'compound_profile_origin'
+        assert 'cronologia' in provenance.content and 'profilo' in provenance.content
+        restored.process_message('u', cid, 'Dimentica le mie preferenze di stile e rettifico: il codice di prova è ZETA-820.')
+        updated = restored.process_message('u', cid, question).content
+        assert 'ZETA-820' in updated and 'risposte brevi' not in updated and 'NORA-731' not in updated
+        restored.process_message('u', cid, 'Revoco il codice di prova e preferisco un tono formale.')
+        revoked = restored.process_message('u', cid, question)
+        assert revoked.metadata['decision']['code_status'] == 'literal_memory_revoked'
+        assert 'ZETA-820' not in revoked.content and 'tono formale' in revoked.content
+        other = restored.process_message('other', restored.start_conversation('other'), question)
+        assert 'tono formale' not in other.content and 'ZETA-820' not in other.content
+        restored._ensure_mobile_llm.assert_not_called()
+    finally:
+        restored.close()
+
+
+def test_offline_science_uses_reference_instead_of_model_and_preserves_format(core):
+    from allma_model.core.learning_insights import response_origin
+    from allma_model.utils.local_science import local_science_reply
+    from allma_model.utils.output_contract import sentence_count, word_count
+    from allma_model.utils.public_references import reference_link_allowed
+
+    core._ensure_mobile_llm = Mock(side_effect=AssertionError('Offline explanation loaded the model'))
+    cid = core.start_conversation('u')
+    for request, needed in (
+        ("Spiega in massimo 80 parole perché si forma un arcobaleno. Descrivi il ruolo delle gocce d'acqua, senza inventare fenomeni fisici.", 'riflette'),
+        ("Spiega in due frasi perché si verifica un'eclissi lunare e perché non accade a ogni Luna piena.", 'inclinata'),
+    ):
+        result = core.process_message('u', cid, request)
+        assert result.is_valid and needed in result.content
+        assert sentence_count(result.content) == 2 and word_count(result.content) <= 80
+        assert result.metadata['factual_status'] == 'supported_by_bundled_reference'
+        assert result.metadata['reference_review']['network_used'] is False
+        assert result.metadata['generation']['llm_used'] is False
+        assert result.metadata['knowledge_verified'] is False
+        assert reference_link_allowed(response_origin(result.metadata)['citation']['url'])
+    assert local_science_reply('Cerca su Internet perché si forma un arcobaleno') is None
+    assert local_science_reply('Spiega in massimo 4 parole perché si forma un arcobaleno') is None
+    assert local_science_reply('Quando si verifica la prossima eclissi lunare?') is None
+    core._ensure_mobile_llm.assert_not_called()
+
+
+def test_shared_category_does_not_prove_overlap(core):
+    from allma_model.utils.categorical_deduction import categorical_deduction_reply
+
+    core._ensure_mobile_llm = Mock(side_effect=AssertionError('The counterexample does not need the model'))
+    cid = core.start_conversation('u')
+    result = core.process_message('u', cid, 'Tutti i tulipani del giardino sono rossi. Alcuni oggetti rossi sono vasi. '
+        'Possiamo concludere che alcuni tulipani sono vasi? Rispondi sì o no e spiega perché.')
+    assert result.content.startswith('No.') and 'disgiunti' in result.content
+    assert result.metadata['knowledge_verified'] and not result.metadata['generation']['llm_used']
+    other = 'Tutti i cani sono mammiferi. Alcuni mammiferi sono delfini. Si può dedurre che alcuni cani sono delfini?'
+    assert categorical_deduction_reply(other + ' Rispondi solo sì o no.')[0][0] == 'no'
+    assert categorical_deduction_reply(other.replace('alcuni cani sono delfini', 'alcuni mammiferi sono delfini')) is None
+    assert categorical_deduction_reply(other.replace('sono mammiferi.', 'non sono mammiferi.')) is None
+    core._ensure_mobile_llm.assert_not_called()
+
+
+@pytest.mark.parametrize('request_text, expected, fact', [
+    ('Spiega in due frasi perché si alternano giorno e notte.', 'ruota su se stessa', 'day_night'),
+    ('When did the Berlin Wall fall?', '9 November 1989', 'berlin_wall'),
+    ('¿Qué significa HTTP 404?', 'Not Found', 'http_404'),
+    ('Cosa indica HTTP 403?', 'Forbidden', 'http_403'),
+    ('Cosa significa HTTP 404? Confrontalo con HTTP 403.', 'HTTP 403 indica', 'http_404'),
+    ('In che anno cadde il Muro di Berlino? Rispondi solo con un numero.', '1989', 'berlin_wall'),
+])
+def test_stable_facts_answer_offline_with_source(core, request_text, expected, fact):
+    from allma_model.core.learning_insights import response_origin
+    from allma_model.utils.public_references import reference_link_allowed
+
+    core._ensure_mobile_llm = Mock(side_effect=AssertionError('Independent answer needs no model'))
+    core.public_references.lookup = Mock(side_effect=AssertionError('Local answer needs no lookup'))
+    answer = core.process_message('u', core.start_conversation('u'), request_text)
+    assert answer.is_valid and expected in answer.content
+    assert answer.metadata['reference_review']['fact'] == fact
+    assert answer.metadata['factual_status'] == 'supported_by_bundled_reference'
+    assert reference_link_allowed(response_origin(answer.metadata)['citation']['url'])
+    core._ensure_mobile_llm.assert_not_called()
+    core.public_references.lookup.assert_not_called()
+
+
+@pytest.mark.parametrize('question, draft, expected', [
+    ('Perché si alternano giorno e notte? Aggiungi un esempio.',
+     'Il giorno e la notte si alternano perché il sole si sposta sulla Terra.', 'conflict'),
+    ('Quando cadde il Muro di Berlino? Includi il contesto storico.',
+     'Il Muro di Berlino cadde il 10 novembre 1989.', 'conflict'),
+    ('Quando cadde il Muro di Berlino? Includi il contesto storico.',
+     'Il Muro di Berlino fu costruito nel 1961. Il Muro di Berlino cadde il 9 novembre 1989.', 'partially_supported'),
+    ('Cosa indica HTTP 404? Aggiungi un esempio.',
+     'HTTP 404 significa Not Found. Il codice HTTP 403 significa Forbidden.', 'partially_supported'),
+    ('Cosa indica HTTP 404? Aggiungi un esempio.',
+     'HTTP 404 significa Forbidden.', 'conflict'),
+    ('Cosa indica HTTP 404? Aggiungi un esempio.',
+     'Un server può nascondere l’esistenza di una risorsa rispondendo con 404.', 'not_verified'),
+])
+def test_factual_review_separates_conflicts_support_and_scope(core, question, draft, expected):
+    from allma_model.core.learning_insights import response_origin
+
+    core._llm = MemoryProbeEngine(draft)
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    events = []
+    answer = core.process_message('u', core.start_conversation('u'), question,
+        context={'disable_answer_repair': True}, stream_callback=events.append)
+    assert answer.metadata['factual_status'] == expected
+    assert answer.metadata['generation']['delivery_reason'] == 'factual_claim_review'
+    core._llm.generate.assert_called_once()
+    if expected == 'conflict':
+        assert not answer.is_valid and not answer.content
+        assert not any(event['type'] == 'answer' for event in events)
+        assert response_origin(answer.metadata, answer.is_valid)['reason'] == 'factual_conflict'
+    else:
+        assert answer.is_valid and answer.content == draft
+        assert not answer.metadata['knowledge_verified']
+
+
+def test_factual_repair_uses_independent_evidence_and_reviews_the_revision(core):
+    question = 'Cosa indica HTTP 404? Aggiungi un esempio.'
+    wrong = 'HTTP 404 significa Forbidden.'
+    corrected = 'HTTP 404 significa Not Found. Per esempio, una pagina rimossa può restituire questo codice.'
+    core._llm = MemoryProbeEngine(wrong)
+    core._llm.generate = Mock(side_effect=[wrong, corrected])
+    events = []
+    result = core.process_message('u', core.start_conversation('u'), question, stream_callback=events.append)
+    assert result.content == corrected and result.is_valid
+    assert result.metadata['turn_review']['initial_issues'] == ['factual_conflict']
+    assert result.metadata['factual_status'] == 'partially_supported'
+    assert 'Riscontro locale pertinente: HTTP 404 significa «Not Found».' in core._llm.generate.call_args.kwargs['prompt']
+    assert all(wrong not in event['content'] for event in events if event['type'] == 'answer')
+
+
+def test_factual_repair_cannot_drop_the_second_fact_from_a_comparison(core):
+    question = 'Cosa significa HTTP 404? Confrontalo con HTTP 403 e aggiungi un esempio.'
+    wrong = 'HTTP 404 significa Not Found, mentre HTTP 403 significa Not Found.'
+    core._llm = MemoryProbeEngine(wrong)
+    core._llm.generate = Mock(side_effect=[wrong, 'HTTP 404 significa Not Found.'])
+    result = core.process_message('u', core.start_conversation('u'), question)
+    assert not result.is_valid
+    assert result.metadata['turn_review']['factual_claim']['claims'] == {'http_404': 'supported', 'http_403': 'conflict'}
+    assert result.metadata['turn_review']['factual_claim']['initial_conflicts'] == ['http_403']
+    assert result.metadata['generation']['status'] == 'factual_conflict'
+
+
 def test_correction_ack_cannot_repeat_a_previous_model_value(core):
     cid=core.start_conversation('u')
     core.conversational_memory.store_message(cid,'Il codice di prova è VECCHIO-123.',{},'user','u')
@@ -1711,8 +1876,8 @@ def test_general_request_does_not_receive_unrelated_active_personal_values(core)
     core.process_message('u',cid,'Mi chiamo Ada.')
     core.process_message('u',cid,'Il mio colore preferito è blu.')
     core.decision_runtime.route=Mock(return_value={'status':'selected','choice':'reason'})
-    core._llm=MemoryProbeEngine('Un arcobaleno si forma quando la luce attraversa le gocce.')
-    core.process_message('u',cid,'Spiega come si forma un arcobaleno.')
+    core._llm=MemoryProbeEngine('La grandine si forma nei temporali.')
+    core.process_message('u',cid,'Spiega come si forma la grandine.')
     prompt=str(core._llm.messages)
     assert 'Ada' not in prompt and 'blu' not in prompt
 
@@ -1842,7 +2007,7 @@ def test_instruction_only_greeting_is_withheld_and_not_learned_or_streamed(core)
 
 @pytest.mark.parametrize('message,reasoning_expected',[
     ('Scrivimi un saluto cordiale. Rispondi in una frase.',False),
-    ('Spiega come si forma un arcobaleno.',True)])
+    ('Spiega come si forma la grandine.',True)])
 def test_native_direct_policy_only_applies_to_closed_greeting_tasks(core,message,reasoning_expected):
     from allma_model.llm.model_binding import ModelBinding
     class Engine(MemoryProbeEngine):
@@ -1882,10 +2047,10 @@ def test_brain_activity_native_calculation_does_not_claim_model_activation(core)
 
 
 def test_brain_activity_follows_real_model_and_orchestrator_work(core):
-    cid=core.start_conversation('u');core._llm=MemoryProbeEngine('La luce cambia direzione nelle gocce d’acqua.')
+    cid=core.start_conversation('u');core._llm=MemoryProbeEngine('Le correnti ascensionali portano le gocce verso zone più fredde.')
     core._llm.generate=Mock(wraps=core._llm.generate)
     core.decision_runtime.route=Mock(return_value={'status':'selected','choice':'reason'})
-    result=core.process_message('u',cid,'Spiega come si forma un arcobaleno.')
+    result=core.process_message('u',cid,'Spiega come si forma la grandine.')
     assert result.is_valid
     activity=core.brain_activity.snapshot();events=activity['events']
     assert activity['status']=='completed'
@@ -1897,12 +2062,12 @@ def test_brain_activity_follows_real_model_and_orchestrator_work(core):
 
 
 def test_personality_preference_control_is_native_and_prompt_applies_it_once(core):
-    cid=core.start_conversation('u');core._llm=MemoryProbeEngine('Il cielo disperde la luce.')
+    cid=core.start_conversation('u');core._llm=MemoryProbeEngine('Le gocce congelano nelle nubi temporalesche.')
     core._llm.generate=Mock(wraps=core._llm.generate)
     result=core.process_message('u',cid,'Preferisco risposte brevi.')
     assert result.is_valid and result.metadata['source']=='personality_style_control'
     core._llm.generate.assert_not_called()
-    result=core.process_message('u',cid,'Spiega come si forma un arcobaleno.')
+    result=core.process_message('u',cid,'Spiega come si forma la grandine.')
     prompt=str(core._llm.messages)
     assert prompt.count('Rispondi in poche frasi (di norma 2–3), mantenendo le informazioni necessarie. Evita preamboli e sviluppi non richiesti.')==1
     assert 'COMMUNICATION MODE' not in prompt
@@ -1959,7 +2124,7 @@ def test_personality_description_names_the_learned_style_and_explains_the_follow
 
 
 def test_personality_revocation_removes_stale_instructions_from_history_and_retrieval(core,monkeypatch):
-    cid=core.start_conversation('u');core._llm=MemoryProbeEngine('La luce viene dispersa dalle gocce.')
+    cid=core.start_conversation('u');core._llm=MemoryProbeEngine('I chicchi crescono quando vi si congelano altre gocce.')
     core.process_message('u',cid,'Preferisco risposte brevi.')
     core.process_message('u',cid,'Non usare più la mia preferenza di lunghezza.')
     result=core.process_message('u',cid,'Quali sono le mie preferenze di stile?')
@@ -1968,7 +2133,7 @@ def test_personality_revocation_removes_stale_instructions_from_history_and_retr
     monkeypatch.setattr('allma_model.agency_system.operational_actions.memory_step',
         lambda *a,**kw:([{'content':'Preferisco risposte brevi.','score':.9,'metadata':{'role':'user','user_id':'u'}}],
                          {'status':'observed','record_count':1}))
-    result=core.process_message('u',cid,'Spiega come si forma un arcobaleno.')
+    result=core.process_message('u',cid,'Spiega come si forma la grandine.')
     prompt=str(core._llm.messages)
     assert 'Preferisco risposte brevi' not in prompt
     assert 'Ho registrato la tua preferenza' not in prompt

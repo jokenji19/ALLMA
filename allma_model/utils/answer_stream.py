@@ -2,7 +2,7 @@
 import re
 from allma_model.utils.repetition_guard import repetition_start, requested_repetition
 from allma_model.core.autobiographical_identity import identity_conflict, unsupported_personal_claim
-from .output_contract import borrowed_user_experience, mask_inline_technical
+from .output_contract import borrowed_user_experience, mask_inline_technical, sentence_count
 from .dialogue_continuity import wellbeing_question
 from .chat_signals import NON_ASCII_STOPS
 from .source_claims import unbacked_source_claim
@@ -13,7 +13,7 @@ _STREAM_BOUNDARY = re.compile(
 
 
 class AnswerStream:
-    def __init__(self, request, emit, continuity=None):
+    def __init__(self, request, emit, continuity=None, sentence_limit=None):
         self.continuity = continuity
         self.request = request
         self.emit = emit
@@ -22,6 +22,8 @@ class AnswerStream:
         self.rejected = False
         self.emitted = False
         self.removed_intro = False
+        self.sentence_limit = sentence_limit
+        self.preview_sentences = 0
 
     def feed(self, text, final=False):
         if self.rejected:
@@ -56,6 +58,10 @@ class AnswerStream:
         if '```' in self.pending or re.search(r'(?m)^\s*~~~', self.pending):
             return
         while self.pending:
+            if not final and self.sentence_limit and self.preview_sentences >= self.sentence_limit - 1:
+                # The last sentence is released only after the final count and
+                # the other whole-answer checks have passed.
+                break
             boundary = _STREAM_BOUNDARY.search(mask_inline_technical(self.pending))
             if boundary:
                 end = boundary.end()
@@ -63,7 +69,11 @@ class AnswerStream:
                 end = len(self.pending)
             else:
                 break
-            chunk, self.pending = self.pending[:end], self.pending[end:]
+            chunk = self.pending[:end]
+            if (not final and self.sentence_limit
+                    and (sentence_count(chunk) != 1 or not re.search(r'[^\W\d_]', chunk))):
+                break
+            self.pending = self.pending[end:]
             checked = re.sub(r'\s+', ' ', chunk).strip()
             if identity_conflict(checked) or unsupported_personal_claim(checked, self.request) or borrowed_user_experience(checked, self.request):
                 self.rejected = True
@@ -80,3 +90,5 @@ class AnswerStream:
             if chunk:
                 self.emit({'type': 'answer', 'content': chunk})
                 self.emitted = self.emitted or bool(chunk.strip())
+                if self.sentence_limit:
+                    self.preview_sentences += 1

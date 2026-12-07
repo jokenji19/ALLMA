@@ -92,6 +92,31 @@ def test_old_sample_and_clock_rollback_are_rejected(android_sensors, monkeypatch
     assert not power_allows_background(monitor)
 
 
+def test_battery_power_diagnostic_uses_hardware_units_without_changing_power_state(android_sensors, monkeypatch):
+    sensors = android_sensors
+    import jnius
+
+    original = jnius.autoclass
+    manager = original('android.os.BatteryManager')
+    manager.BATTERY_PROPERTY_CURRENT_NOW = 2
+    manager.BATTERY_PROPERTY_CHARGE_COUNTER = 1
+    manager.EXTRA_VOLTAGE = 'voltage'
+    manager.EXTRA_PLUGGED = 'plugged'
+    sensors.values.update(voltage=4075, plugged=0, status=3)
+    counters = {2: -420000, 1: 2370000}
+    service = sensors.activity.getSystemService
+    sensors.activity.getSystemService = lambda name: (NS(getIntProperty=counters.get)
+                                                       if name == 'batterymanager' else service(name))
+    before = sensors.monitor.last_state
+    reading = sensors.monitor.battery_power_sample()
+    assert reading['current_ua'] == -420000
+    assert reading['charge_uah'] == 2370000
+    assert reading['voltage_mv'] == 4075 and reading['plugged'] == 0
+    assert sensors.monitor.last_state is before
+    counters[2] = -(2**31)
+    assert sensors.monitor.battery_power_sample() is None
+
+
 def test_unknown_hardware_is_not_reported_as_low_battery():
     from allma_model.core.system_monitor import MetabolicState
     import time

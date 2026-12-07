@@ -64,6 +64,63 @@ def _literals(message):
     return ''.join(pieces), values
 
 
+_BARE_TEXT = r'(?:solo|soltanto|esclusivamente)'
+_COPY = re.compile(
+    r'copia (?:esattamente )?(?:il testo tra virgolette, senza virgolette\s*:\s*|'
+    r'il testo seguente senza virgolette\s*:\s*)?@0@(?:,? senza virgolette)?', re.I,
+)
+_LATIN_STEP = re.compile(
+    rf"scrivi {_BARE_TEXT} la lettera che viene (?:subito )?(prima di|dopo) ([a-z]) nell['’]alfabeto latino", re.I,
+)
+_CASE = re.compile(
+    rf'(?:scrivi {_BARE_TEXT} |scrivi la sola )parola @0@ in (minuscolo|maiuscolo)'
+    rf'|rendi (maiuscola|minuscola) la parola @0@\. scrivi {_BARE_TEXT} la parola trasformata', re.I,
+)
+_EDGE_LETTER = re.compile(
+    rf"scrivi {_BARE_TEXT} (la prima|l['’]ultima) lettera della parola @0@, in (maiuscolo|minuscolo)", re.I,
+)
+_REVERSE = re.compile(rf'scrivi al contrario le ([^ ]+) lettere @0@\. scrivi {_BARE_TEXT} il risultato', re.I)
+
+
+def text_transform_reply(message):
+    """Apply explicit text edits without handing a quoted literal to a model."""
+    if len(message) > MAX_REQUEST or any(0xD800 <= ord(c) <= 0xDFFF for c in message):
+        return None
+    masked = _literals(message)
+    if masked is None:
+        return None
+    plain, values = masked
+    body = ' '.join(plain.split()).rstrip(' .!?')
+    if not values and (step := _LATIN_STEP.fullmatch(body)):
+        target = ord(step[2]) + (1 if step[1].casefold() == 'dopo' else -1)
+        if chr(target) not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz':
+            return None
+        answer, operation = chr(target), 'alphabet_step'
+    elif len(values) == 1 and values[0]:
+        literal = values[0]
+        if _COPY.fullmatch(body) and ('senza virgolette' in body.casefold()):
+            answer, operation = literal, 'copy'
+        elif match := _CASE.fullmatch(body):
+            answer = literal.upper() if (match[1] or match[2]).casefold().startswith('maiuscol') else literal.lower()
+            operation = 'case'
+        else:
+            letters = unicodedata.normalize('NFC', literal)
+            if not letters.isalpha():
+                return None
+            if match := _EDGE_LETTER.fullmatch(body):
+                edge = letters[0] if match[1].casefold() == 'la prima' else letters[-1]
+                answer = edge.upper() if match[2].casefold() == 'maiuscolo' else edge.lower()
+                operation = 'edge_letter'
+            elif (match := _REVERSE.fullmatch(body)) and _NUMBERS.get(match[1].casefold()) == len(letters):
+                answer, operation = letters[::-1], 'reverse'
+            else:
+                return None
+    else:
+        return None
+    evidence = {'operation':operation, 'scope':'explicit_literal_only', 'engine':'python-unicode'}
+    return answer, 'verified_text_transform', [evidence]
+
+
 def parse_text_count(message):
     if not isinstance(message, str) or len(message) > MAX_REQUEST or any(0xD800 <= ord(c) <= 0xDFFF for c in message):
         return None
@@ -114,6 +171,7 @@ def parse_text_count(message):
         tail = lit('needle') + r'\s+' + _IN + _ARTICLE + lit('text')
         patterns = [
             r'quante volte (?:compare|appare|è presente)\s+' + subject + tail,
+            r'conta quante volte\s+' + subject + lit('needle') + r'\s+(?:compare|appare|è presente)\s+' + _IN + _ARTICLE + lit('text'),
             r'conta le occorrenze\s+' + of_needle + tail,
             r'quante occorrenze\s+' + of_needle + lit('needle') + r'\s+(?:ci sono|sono presenti)\s+' + _IN + _ARTICLE + lit('text'),
         ]
