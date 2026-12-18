@@ -7,7 +7,7 @@ from .output_contract import (requested_contract, requested_sentence_count, requ
                               valid_contract, valid_sentence_count, word_count)
 
 
-VERSION = 1
+VERSION = 3
 
 
 def _plain(text):
@@ -24,6 +24,8 @@ class Fact:
     answers: dict
     statement: re.Pattern
     values: tuple
+    contradictions: tuple[re.Pattern, ...] = ()
+    local_first: bool = False
 
     def citation(self):
         return {'title': self.title, 'url': self.url}
@@ -81,7 +83,89 @@ _DAY_VALUE = (
     r"sun orbiting (?:the )?earth|orbita del sol alrededor de la tierra|sole si sposta sulla terra|"
     r"rivoluzione (?:della terra|terrestre)|orbita della terra attorno al sole)\b"
 )
+_SALT = r"(?:il )?(?:sale(?: da cucina)?|cloruro di sodio|nacl)"
+_IN_WATER = r"(?:in acqua|nell'acqua)"
+_DISSOLVES = r"(?:si (?:scioglie|dissolve)|viene sciolto)"
+_ALEXANDER = r"(?:alessandro (?:magno|il grande|iii di macedonia)|alexander (?:the great|iii of macedon)|alejandro (?:magno|el grande))"
+_CALENDAR = {
+    'it': ('Nel calendario gregoriano un anno comune ha 365 giorni e un anno bisestile ne ha 366.',
+           'Il ciclo delle stagioni dura circa 365,2422 giorni, perciò si aggiunge il 29 febbraio negli anni divisibili per 4, esclusi i secoli indivisibili per 400.'),
+    'en': ('In the Gregorian calendar, a common year has 365 days and a leap year has 366.',
+           'The seasonal cycle lasts about 365.2422 days, so February gets an extra day in years divisible by 4, except century years indivisible by 400.'),
+    'es': ('En el calendario gregoriano, un año común tiene 365 días y un año bisiesto tiene 366.',
+           'El ciclo de las estaciones dura unos 365,2422 días, por lo que se añade el 29 de febrero a los años divisibles por 4, salvo los siglos indivisibles por 400.'),
+}
+_CALENDAR_DETAIL = {
+    'it': ('Se contassimo sempre 365 giorni, le circa 5 ore e 49 minuti in più di ogni anno tropico sposterebbero le stagioni di circa 24 giorni in un secolo.',
+           'Con 97 giorni bisestili ogni 400 anni, il calendario gregoriano dura in media 365,2425 giorni all’anno e segue molto più da vicino il ciclo delle stagioni.'),
+    'en': ('Using 365 days every year would leave about 5 hours and 49 minutes uncounted per tropical year, shifting the seasons by about 24 days per century.',
+           'The Gregorian calendar adds 97 leap days per 400 years, for an average of 365.2425 days that tracks the seasons much more closely.'),
+    'es': ('Contar siempre 365 días dejaría unas 5 horas y 49 minutos sin contar cada año trópico, desplazando las estaciones unos 24 días por siglo.',
+           'Con 97 días bisiestos cada 400 años, el calendario gregoriano dura en promedio 365,2425 días por año y sigue más de cerca el ciclo estacional.'),
+}
 _FACTS = (
+    Fact('alexander_macedon', 'Encyclopædia Iranica · Alexander the Great',
+         'https://www.iranicaonline.org/articles/alexander-the-great/',
+         {
+             'it': r"(?:chi (?:e|era|fu)|parlami di) " + _ALEXANDER,
+             'en': r"who (?:is|was) " + _ALEXANDER,
+             'es': r"quien (?:es|era|fue) " + _ALEXANDER,
+         },
+         {
+             'it': ('Alessandro Magno (356–323 avanti Cristo) fu re di Macedonia.',
+                    'Succedette a Filippo II e conquistò l’Impero persiano achemenide, spingendosi fino al subcontinente indiano.'),
+             'en': ('Alexander the Great (356–323 BCE) was king of Macedonia.',
+                    'He succeeded Philip II, conquered the Achaemenid Persian Empire and led campaigns as far as the Indian subcontinent.'),
+             'es': ('Alejandro Magno (356–323 antes de Cristo) fue rey de Macedonia.',
+                    'Sucedió a Filipo II, conquistó el Imperio persa aqueménida y llevó sus campañas hasta el subcontinente indio.'),
+         },
+         re.compile(rf"^{_ALEXANDER}(?: \([^)]*\))?"
+                    rf"(?:, (?:conosciuto come|known as|conocido como) {_ALEXANDER}(?: \([^)]*\))?)?"
+                    r" (?:e stato|era|fu|was|fue) (?:un |el |the )?"
+                    r"(?P<value>re di macedonia|condottiero macedone|king of macedonia|rey de macedonia)\b"),
+         ('re di macedonia', 'condottiero macedone', 'king of macedonia', 'rey de macedonia'),
+         (
+             re.compile(r"(?<!non )(?<!no )\b(?:fu|era|e stato|was|fue) (?:un |an? |el |the )?"
+                        r"(?:imperatore (?:romano|egiziano)|roman emperor|emperor of egypt|emperador romano)\b"),
+             re.compile(r"(?<!non )(?<!mai )(?<!ha )(?<!aveva )(?<!no )\b(?:ha |aveva )?(?:conquisto|conquistato|conquered) "
+                        r"(?:l'impero romano|roma|the roman empire|rome)\b"),
+             re.compile(r"(?<!non )(?<!mai )(?<!ha )(?<!aveva )(?<!no )\b(?:ha |aveva )?(?:uni|unito|unifico|unificato|united) "
+                        r"(?:l'impero (?:romano|di roma)|roma|rome)\b"),
+         )),
+    Fact('calendar_year', 'U.S. Naval Observatory · Leap Years',
+         'https://aa.usno.navy.mil/faq/leap_years',
+         {
+             'it': r"quanti giorni (?:ci sono|abbiamo|ha) (?:in )?(?:un|1) anno",
+             'en': r"how many days (?:are (?:there )?in|does) (?:a|one|1) year(?: have)?",
+             'es': r"cuantos dias (?:tiene|hay en) un ano",
+         },
+         {lang: sentences[:1] for lang, sentences in _CALENDAR.items()},
+         re.compile(r"^(?:(?:nel calendario gregoriano )?un anno comune ha|"
+                    r"(?:a common|an ordinary) year has|un ano comun tiene) (?P<value>\d+) (?:giorni|days|dias)\b"),
+         ('365',), local_first=True),
+    Fact('calendar_explanation', 'U.S. Naval Observatory · Leap Years',
+         'https://aa.usno.navy.mil/faq/leap_years',
+         {
+             'it': r"(?:perche|come mai) (?:(?:un anno (?:ha|dura)|l'anno (?:ha|dura)) 365 giorni|"
+                   r"(?:esistono|ci sono|servono) gli anni bisestili)",
+             'en': r"why (?:does (?:a|the) year have 365 days|do we have leap years|do leap years exist)",
+             'es': r"por que (?:un ano tiene 365 dias|existen los anos bisiestos)",
+         },
+         _CALENDAR,
+         re.compile(r"^(?:il ciclo delle stagioni dura circa|the seasonal cycle lasts about|"
+                    r"el ciclo de las estaciones dura unos) (?P<value>365[,.]\d+)\b"),
+         ('365,2422', '365.2422'), local_first=True),
+    Fact('calendar_drift', 'U.S. Naval Observatory · Leap Years',
+         'https://aa.usno.navy.mil/faq/leap_years',
+         {
+             'it': r"(?:cosa|che cosa) succederebbe senza (?:gli )?anni bisestili",
+             'en': r"what would happen without leap years",
+             'es': r"que pasaria sin (?:los )?anos bisiestos",
+         },
+         _CALENDAR_DETAIL,
+         re.compile(r"^(?:il calendario gregoriano dura in media|the gregorian calendar averages|"
+                    r"el calendario gregoriano dura en promedio) (?P<value>365[,.]\d+)\b"),
+         ('365,2425', '365.2425'), local_first=True),
     Fact('day_night', 'NASA · What Is Earth?',
          'https://www.nasa.gov/learning-resources/for-kids-and-students/what-is-earth/',
          {
@@ -145,11 +229,50 @@ _FACTS = (
           'en': ('HTTP 403 means “Forbidden”.', _HTTP_SUMMARY['http_403']['en']),
           'es': ('HTTP 403 significa «Forbidden».', _HTTP_SUMMARY['http_403']['es'])},
          _http_statement(403), ('forbidden', 'accesso negato', 'vietato', 'prohibido')),
+    Fact('salt_dissolution', 'OpenStax · Chemistry 2e, Electrolytes',
+         'https://openstax.org/books/chemistry-2e/pages/11-2-electrolytes',
+         {
+             'it': rf"(?:perche|come mai) {_SALT}(?: (?:sciolto|disciolto) {_IN_WATER})? "
+                   rf"(?:non (?:e sparito|scompare|sparisce)|{_DISSOLVES} {_IN_WATER})"
+                   rf"(?: quando {_DISSOLVES} {_IN_WATER})?(?: (?:davvero|in parole semplici))?|"
+                   rf"(?:come|cosa succede quando|che cosa succede quando|cosa accade quando) "
+                   rf"{_SALT} {_DISSOLVES} {_IN_WATER}|"
+                   rf"{_SALT} (?:sparisce|scompare)(?: davvero)? quando {_DISSOLVES} {_IN_WATER}",
+             'en': r"(?:what happens when|how) (?:table |sodium chloride |the )?salt dissolves in water|"
+                   r"why (?:does (?:table )?salt dissolve in water|does(?:n't| not) (?:table )?salt disappear when it dissolves in water)",
+             'es': r"(?:que (?:sucede|pasa) cuando|como|por que) la sal se disuelve en (?:el )?agua|"
+                   r"por que la sal no desaparece (?:cuando se disuelve|al disolverse) en (?:el )?agua",
+         },
+         {
+             'it': ('Quando il sale da cucina si scioglie, gli ioni sodio (Na⁺) e cloruro (Cl⁻) si separano dal cristallo e si disperdono nell’acqua.',
+                    'Le molecole d’acqua circondano gli ioni, che rimangono nella soluzione anche quando il cristallo non è più visibile.'),
+             'en': ('When table salt dissolves, sodium ions (Na⁺) and chloride ions (Cl⁻) separate from the crystal and disperse in water.',
+                    'Water molecules surround the ions, which remain in the solution after the solid crystal is no longer visible.'),
+             'es': ('Cuando se disuelve la sal de mesa, los iones sodio (Na⁺) y cloruro (Cl⁻) se separan del cristal y se dispersan en el agua.',
+                    'Las moléculas de agua rodean los iones, que siguen en la solución cuando el cristal deja de verse.'),
+         },
+         re.compile(r"^(?:(?:quando|when|cuando) [^,.!?]+,\s*)?"
+                    r"(?:gli |the |los )?(?P<value>ioni sodio(?: \(na[+＋]\))? e cloruro|"
+                    r"sodium ions(?: \(na[+＋]\))? and chloride ions|iones sodio(?: \(na[+＋]\))? y cloruro)"
+                    r"(?: \(cl[−-]\))? (?:si separano|separate|se separan)\b"),
+         ('ioni sodio e cloruro', 'ioni sodio (na+) e cloruro', 'sodium ions and chloride ions',
+          'sodium ions (na+) and chloride ions', 'iones sodio y cloruro', 'iones sodio (na+) y cloruro'),
+         (
+             re.compile(rf"^(?:(?:quando|appena) {_SALT}\b[^,.!?]{{0,100}},\s*)?"
+                        r"le (?:sue molecole|molecole (?:del sale|di sale|di nacl)) "
+                        r"(?:si (?:rompono|spezzano)|vengono (?:rotte|spezzate))(?:\s*[,.;]| e |$)"),
+             re.compile(rf"^{_SALT} (?:sparisce|scompare|viene distrutto) (?:davvero )?"
+                        rf"(?:quando {_DISSOLVES}|durante la dissoluzione)"),
+             re.compile(r"^(?:when (?:table )?salt [^,.!?]{1,100}, )?(?:its|the salt) molecules "
+                        r"(?:break apart|break up|are broken)\b|^(?:table )?salt disappears when it dissolves\b"),
+             re.compile(r"^(?:cuando la sal [^,.!?]{1,100}, )?(?:sus|las) moleculas(?: de sal)? se rompen\b"
+                        r"|^la sal desaparece cuando se disuelve\b"),
+         ), local_first=True),
 )
 
 SOURCE_URLS = frozenset(fact.url for fact in _FACTS)
 _LANGUAGES = ('it', 'en', 'es')
-_PREFIX = re.compile(r'^(?:spiega|explain|explica) '
+_PREFIX = re.compile(r'^(?:spiega(?:mi)?|explain|explica(?:me)?) '
                      r'(?:(?:in|en) (?:(?:al )?massimo [0-9]+ parole|'
                      r'(?:una|due|tre|one|two|three|una|dos|tres|[0-9]+) (?:fras[ei]|sentences?|frases?)) )?')
 _ONLY_NUMBER = re.compile(r'^(?:rispondi|scrivi) (?:solo|soltanto) (?:con )?un numero[.!]?$')
@@ -181,6 +304,36 @@ def target_for(request):
     return None
 
 
+_CALENDAR_FOLLOWUP = {
+    'it': r"(?:voglio |vorrei |dammi )?(?:una )?spiegazione scientifica|spiega(?:mi)? meglio|perche|come mai|"
+          r"(?:perche|come mai) (?:sono|proprio) 365(?: giorni)?",
+    'en': r"why(?: 365(?: days)?)?|(?:give me )?a scientific explanation|explain further",
+    'es': r"por que(?: 365 dias)?|(?:quiero |dame )?(?:una )?explicacion cientifica",
+}
+
+
+def contextual_fact_target(request, history):
+    """Resolve a short calendar follow-up from the immediately preceding exchange."""
+    if len(history) < 2:
+        return None
+    question, answer = history[-2:]
+    if question.role != 'user' or answer.role != 'assistant':
+        return None
+    text = _plain(request).strip(' ¿?!¡.')
+    language = next((lang for lang, pattern in _CALENDAR_FOLLOWUP.items() if re.fullmatch(pattern, text)), None)
+    if language is None:
+        return None
+    audit = answer.metadata.get('reference_review') or {}
+    prior = target_for(question.content)
+    prior_key = (audit.get('fact') if audit.get('basis') == 'bundled_paraphrase'
+                 else prior.primary.key if prior else None)
+    if prior_key in ('calendar_year', 'calendar_explanation'):
+        next_key = 'calendar_drift' if prior_key == 'calendar_explanation' else 'calendar_explanation'
+        fact = next(fact for fact in _FACTS if fact.key == next_key)
+        return Target(fact, language, True)
+    return None
+
+
 def bundled_fact_reply(target, request):
     fact, language = target.primary, target.language
     if not target.standalone:
@@ -191,7 +344,7 @@ def bundled_fact_reply(target, request):
     limit = requested_word_limit(request)
     if target.comparison:
         answer = ' '.join(_HTTP_SUMMARY[item.key][language] for item in target.facts)
-    elif contract == 'number' and fact.key == 'berlin_wall':
+    elif contract == 'number' and fact.key in ('berlin_wall', 'calendar_year'):
         answer = fact.values[0]
     elif len(sentences) == 2 and count == 1:
         answer = sentences[0]
@@ -210,6 +363,8 @@ def _review_statements(fact, statements):
     for statement in statements:
         if statement.endswith('?'):
             continue
+        if any(pattern.search(statement) for pattern in fact.contradictions):
+            return 'conflict'
         claim = fact.statement.match(statement)
         if not claim or re.match(r'\s*[,«»”\"]?\s*(?:o|or|oppure|forse|possibly|tal vez)\b', statement[claim.end():]):
             continue
@@ -225,8 +380,12 @@ def _review_statements(fact, statements):
 def review_fact(target, candidate):
     """Classify explicit declarations of the selected relations only."""
     text = candidate[:6000]
-    fragments = (re.split(r'(?<=[.!?;])\s+|\n+|,\s*(?:mentre|whereas|mientras que)\s+', text, flags=re.I)
-                 if '```' not in text else ())
+    if target.primary.key == 'alexander_macedon':
+        from .contribution_review import statements as reference_sentences
+        fragments = reference_sentences(text)
+    else:
+        fragments = (re.split(r'(?<=[.!?;])\s+|\n+|,\s*(?:mentre|whereas|mientras que)\s+', text, flags=re.I)
+                     if '```' not in text else ())
     statements = tuple(_plain(fragment.strip(' *_').replace('**', '')) for fragment in fragments)
     checks = {fact.key: _review_statements(fact, statements) for fact in target.facts}
     fact = target.primary

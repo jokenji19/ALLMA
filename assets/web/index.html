@@ -648,8 +648,8 @@
                     </svg>
                 </span>
                 <span class="settings-link-copy">
-                    <strong>Modello di ALLMA</strong>
-                    <span>Modelli disponibili e decisore locale</span>
+                    <strong>Modelli</strong>
+                    <span>Modelli locali, spazio e prestazioni</span>
                 </span>
                 <svg class="settings-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                     <path d="m9 5 7 7-7 7"/>
@@ -718,6 +718,13 @@
                 </svg>
             </button>
             <h3 class="settings-group-label">STRUMENTI AVANZATI</h3>
+            <button type="button" class="settings-link" id="settings-experience-lab" onclick="appNav.go('settings/laboratory')">
+                <span class="settings-link-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6m-5 0v7l-6 8a2 2 0 0 0 1.6 3h12.8a2 2 0 0 0 1.6-3l-6-8V3M7 15h10"/><path d="M10 18h.01M14 17h.01"/></svg>
+                </span>
+                <span class="settings-link-copy"><strong>Laboratorio</strong><span>Segui come ALLMA verifica una regola</span></span>
+                <svg class="settings-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+            </button>
             <button type="button" class="settings-link" onclick="appNav.go('diagnostics')">
                 <span class="settings-link-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -733,15 +740,149 @@
                 </svg>
             </button>
         </div>
-        <div class="settings-detail" data-settings-page="model" hidden><section class="settings-section" id="model-settings">
-                <h4>Modello di ALLMA</h4>
-                <p>Puoi cambiare il modello. Memoria, identità e crescita restano con ALLMA.</p>
-                <label for="model-choice">Scegli il modello</label>
-                <select id="model-choice" aria-describedby="model-status" onchange="modelUI.select()"></select>
-                <p id="model-status" role="status" aria-live="polite">Apri le impostazioni per verificare i modelli.</p>
-                <progress id="model-progress" max="1" value="0" hidden style="width:100%"></progress>
-                <button type="button" id="model-apply" class="benchmark-button" onclick="modelUI.apply()" disabled>Verifico i modelli…</button>
-            </section><details class="advanced-section"><summary>Decisore locale</summary><section class="settings-section" id="decider-settings">
+        <div class="settings-detail experience-page" data-settings-page="laboratory" hidden>
+            <section class="experience-intro" aria-labelledby="experience-title">
+                <h2 id="experience-title">Da un esempio a una regola</h2>
+                <p>Segui un esperimento con una parola inventata. Le prove sono sintetiche e salvate in un archivio separato dalla tua memoria.</p>
+                <button id="experience-run" type="button" disabled>Avvia esperimento</button>
+                <div class="experience-actions">
+                    <button id="procedure-open" type="button" onclick="appNav.go('settings/lab-procedure')">Apprendi una procedura</button>
+                </div>
+                <p id="experience-status" class="experience-status" role="status" aria-live="polite"></p>
+            </section>
+            <section id="experience-report" class="experience-report" aria-label="Risultati dell’esperimento" hidden>
+                <div class="experience-result">
+                    <h3 id="experience-word"></h3>
+                    <p id="experience-conclusion"></p>
+                </div>
+                <section id="experience-competence" class="experience-competence" aria-label="Competenza salvata" hidden>
+                    <p id="experience-competence-status" role="status"></p>
+                    <div class="experience-actions">
+                        <button id="experience-reuse" type="button">Prova il riuso</button>
+                        <button id="experience-review" type="button">Simula controesempio</button>
+                        <button id="experience-replace" type="button" hidden>Verifica sostituzione</button>
+                        <button id="experience-dialogue-open" type="button" onclick="appNav.go('settings/lab-chat')">Prova in chat</button>
+                    </div>
+                    <div id="experience-followup" class="experience-steps"></div>
+                </section>
+                <div id="experience-steps" class="experience-steps"></div>
+            </section>
+        </div>
+        <div class="settings-detail experience-page experience-chat" data-settings-page="lab-chat" hidden>
+            <p id="experience-dialogue-guide">Carico la competenza del Laboratorio…</p>
+            <div class="experience-actions">
+                <button id="experience-dialogue-reset" type="button" disabled>Azzera il dialogo di prova</button>
+            </div>
+            <div id="experience-dialogue-history" class="experience-dialogue-history" role="log" aria-label="Scambi del Laboratorio"></div>
+            <form id="experience-dialogue-form">
+                <label for="experience-dialogue-input">Messaggio di prova</label>
+                <textarea id="experience-dialogue-input" rows="2" maxlength="800" placeholder="Il modulo A è aperto. Vale?" disabled></textarea>
+                <button id="experience-dialogue-send" type="submit" disabled>Invia</button>
+            </form>
+            <p id="experience-dialogue-status" class="experience-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="settings-detail experience-page" data-settings-page="lab-procedure" hidden>
+            <section class="experience-intro" aria-labelledby="procedure-title">
+                <h2 id="procedure-title">Dagli esempi a una procedura</h2>
+                <p>ALLMA impara l’ordine delle operazioni e, nella prova condizionale, quando applicare il terzo passaggio.</p>
+                <div class="experience-actions">
+                    <button id="procedure-run-composition" type="button" disabled>Confronta Orion</button>
+                    <button id="procedure-run-conditional" type="button" disabled>Avvia prova condizionale</button>
+                    <button id="procedure-run" type="button" disabled>Prova a due passaggi</button>
+                </div>
+                <p id="procedure-status" class="experience-status" role="status" aria-live="polite"></p>
+            </section>
+            <section id="procedure-study" class="experience-report" aria-label="Studio della procedura" hidden>
+                <div class="experience-result">
+                    <h3 id="procedure-name"></h3>
+                    <p id="procedure-summary"></p>
+                </div>
+                <div class="experience-actions">
+                    <button id="procedure-verify" type="button" data-procedure-action="verify" hidden disabled>Verifica con nuovi esempi</button>
+                    <button id="procedure-reuse" type="button" data-procedure-action="reuse" hidden disabled>Prova il riuso</button>
+                    <button id="procedure-review" type="button" data-procedure-action="review" hidden disabled>Simula controesempio</button>
+                    <button id="procedure-suspend-source" type="button" data-procedure-action="suspend_source" hidden disabled>Sospendi Aster con controesempio</button>
+                </div>
+                <fieldset id="procedure-correction" class="procedure-form" hidden>
+                    <legend>Correggi Aster e riverifica Orion</legend>
+                    <p>Scegli se i nuovi riscontri di Orion seguono la correzione di Aster.</p>
+                    <div class="experience-actions">
+                        <button id="procedure-revalidate-updated" type="button">Esiti aggiornati</button>
+                        <button id="procedure-revalidate-unchanged" type="button">Esiti invariati</button>
+                        <button id="procedure-revalidate-condition" type="button">Condizione cambiata</button>
+                        <button id="procedure-revalidate-conflict" type="button">Nuove prove in conflitto</button>
+                    </div>
+                    <details id="procedure-ambiguous-scenarios">
+                        <summary>Prove con più alternative compatibili</summary>
+                        <div class="experience-actions">
+                            <button id="procedure-revalidate-ambiguous" type="button">Riscontri disponibili</button>
+                            <button id="procedure-revalidate-partial" type="button">Riscontri parziali</button>
+                            <button id="procedure-revalidate-ambiguous-conflict" type="button">Conferma in conflitto</button>
+                        </div>
+                    </details>
+                </fieldset>
+                <div id="procedure-evidence" class="experience-steps"></div>
+                <form id="procedure-form" class="procedure-form" hidden>
+                    <fieldset>
+                        <legend>Applica la procedura ai tuoi valori</legend>
+                        <label for="procedure-initial">Quantità iniziale</label>
+                        <input id="procedure-initial" name="initial" type="number" min="0" max="1000000" step="1" inputmode="numeric" required>
+                        <label for="procedure-amount">Quantità della variazione fissa</label>
+                        <input id="procedure-amount" name="amount" type="number" min="0" max="1000000" step="1" inputmode="numeric" required>
+                        <label for="procedure-rate">Percentuale</label>
+                        <input id="procedure-rate" name="rate" type="number" min="0" max="100" step="1" inputmode="numeric" required>
+                        <label id="procedure-conditional-label" for="procedure-conditional-rate" hidden>Percentuale condizionale</label>
+                        <input id="procedure-conditional-rate" name="conditional_rate" type="number" min="0" max="100" step="1" inputmode="numeric" required hidden disabled>
+                        <div class="experience-actions"><button type="submit">Calcola</button></div>
+                    </fieldset>
+                </form>
+                <p id="procedure-application" class="experience-status" role="status" aria-live="polite"></p>
+                <p id="procedure-chat-command" hidden></p>
+            </section>
+        </div>
+        <div class="settings-detail" data-settings-page="model" hidden>
+            <section id="model-settings" aria-label="Catalogo dei modelli">
+                <div id="model-current" class="model-current" data-active="false">
+                    <p class="model-current-label"><span class="model-indicator" aria-hidden="true"></span><span id="model-current-caption">Modello in uso</span></p>
+                    <h2 id="model-current-name">Caricamento…</h2>
+                    <p id="model-current-meta" class="model-current-meta" hidden></p>
+                </div>
+                <div class="model-feedback">
+                    <p id="model-status" role="status" aria-live="polite">Carico il catalogo…</p>
+                    <progress id="model-progress" max="1" value="0" aria-label="Avanzamento operazione sul modello" hidden></progress>
+                </div>
+                <section id="model-installed-section" class="model-group" aria-labelledby="model-installed-title" hidden>
+                    <h3 id="model-installed-title">Sul dispositivo</h3>
+                    <ul id="model-installed" class="model-list"></ul>
+                </section>
+                <section id="model-catalog-section" class="model-group" aria-labelledby="model-catalog-title" hidden>
+                    <h3 id="model-catalog-title">Da scaricare</h3>
+                    <ul id="model-catalog" class="model-list"></ul>
+                </section>
+                <div id="model-controls-home">
+                    <div id="model-controls" class="model-controls" hidden>
+                        <p id="model-details" class="model-note" hidden></p>
+                        <label id="model-backend-row" for="model-backend" class="model-backend-row" hidden>
+                            <span>Elaborazione</span>
+                            <select id="model-backend" onchange="modelUI.select()">
+                                <option value="auto">Automatica</option>
+                                <option value="cpu">Solo CPU</option>
+                            </select>
+                        </label>
+                        <div class="model-actions">
+                            <button type="button" id="model-apply" class="model-primary" onclick="modelUI.apply()" hidden>Attiva</button>
+                            <button type="button" id="model-download" class="model-primary" onclick="modelUI.action('download_model')" hidden>Scarica</button>
+                            <button type="button" id="model-pause" class="model-secondary" onclick="modelUI.pause()" hidden>Pausa</button>
+                            <button type="button" id="model-import" class="model-secondary" onclick="modelUI.action('import_model')" hidden>Importa file</button>
+                            <button type="button" id="model-delete" class="model-delete" onclick="modelUI.remove()" hidden>Rimuovi</button>
+                        </div>
+                    </div>
+                </div>
+                <p id="model-storage" class="model-storage" hidden></p>
+                <button type="button" id="model-core-only" class="model-diagnostics-link" onclick="modelUI.disable()" hidden>Usa ALLMA Core<span class="model-chevron" aria-hidden="true"></span></button>
+                <button type="button" class="model-diagnostics-link" onclick="openBenchmarkSettings()">Prove di prestazioni<span class="model-chevron" aria-hidden="true"></span></button>
+            </section>
+            <details class="advanced-section"><summary>Decisore locale</summary><section class="settings-section" id="decider-settings">
                 <h4>Decisore locale</h4>
                 <p class="section-desc">Aiuta ALLMA a scegliere i percorsi nelle chat e nella voce, recuperare ricordi e ordinare le riflessioni. ALLMA mantiene il controllo di memoria e permessi.</p>
                 <div class="setting-item"><span>Usa Decider</span>
@@ -876,7 +1017,7 @@
             </div>
             <div class="capsule">
                 <textarea id="message-input" rows="2" placeholder="Come posso aiutarti?" aria-label="Messaggio per ALLMA" autocomplete="off" enterkeyhint="send" onkeydown="handleInputKey(event)"></textarea>
-                <button id="composer-model" type="button" aria-label="Scegli il modello di ALLMA" onclick="appNav.go('settings/model')"><span id="composer-model-name">Modello locale</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+                <button id="composer-model" type="button" data-active="false" aria-label="Scegli il modello di ALLMA" onclick="appNav.go('settings/model')"><span class="composer-model-dot" aria-hidden="true"></span><span id="composer-model-name" aria-live="polite">Modelli</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
                 <button id="composer-photo" class="icon-button" type="button" title="Allega foto" aria-label="Allega foto" onclick="photoAction('photo_pick')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.5"/><path stroke-linecap="round" stroke-linejoin="round" d="m4 16 5-4 3.2 2.7 3.5-4 4.8 4.4"/></svg></button>
                 <button id="composer-internet" type="button" aria-label="Internet" aria-pressed="false" title="Controllo la preferenza Internet…" onpointerdown="event.preventDefault()" disabled>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/><path d="M3.5 12h17"/></svg>
@@ -904,6 +1045,7 @@
 <option value="tool_learning">Apprendimento strumenti · 12 scenari</option>
 <option value="relational">Sensibilità e contesto · 12 scenari</option>
 <option value="perception">Emozioni e urgenza · 24 scenari</option>
+<option value="engine_comparison">Modelli e motori · confronto su CPU</option>
 <option value="context_fit">Contesto 2K / 4K / 8K · storia conservata</option>
 <option value="context_inference">Contesto 2K / 4K / 8K · 12 risposte reali</option>
 <option value="delivery_inference">Streaming e ragionamento 48 / 128 · 11 prove</option>
@@ -962,7 +1104,7 @@
 <option value="goal_planning">Proposte di piano · 2 prove con modello</option>
 </optgroup></select>
                 </div>
-                <p id="benchmark-decider-note" class="section-desc" hidden>La prova del decisore usa esempi sintetici e scarica il modello da 529 MB se manca. Puoi attivarlo in Impostazioni → Modello di ALLMA.</p>
+                <p id="benchmark-decider-note" class="section-desc" hidden>La prova del decisore usa esempi sintetici e scarica il modello da 529 MB se manca. Puoi attivarlo in Impostazioni → Modelli.</p>
                 <p id="benchmark-web-note" class="section-desc" hidden>Le prove consultano fonti pubbliche su argomenti sintetici. Usano un archivio temporaneo e lasciano invariata la tua preferenza Internet.</p>
                 <button type="button" id="benchmark-start" class="benchmark-button" onclick="startBenchmark()">
                     <div class="action-label">
@@ -1098,11 +1240,21 @@
     <template id="tmpl-bot">
         <div class="message-wrapper bot">
             <div class="assistant-label">ALLMA</div>
-            <div class="message-bubble bot"><div class="content"></div></div>
-            <div class="reasoning-container hidden">
-                <button class="reasoning-header" aria-expanded="false" onclick="toggleReasoning(this)"><span>Dettagli</span><span class="details-chevron" aria-hidden="true">⌄</span></button>
-                <div class="reasoning-content"></div>
+            <div class="reasoning-container hidden" data-phase="done">
+                <button type="button" class="reasoning-header" aria-expanded="false" onclick="toggleReasoning(this)">
+                    <span class="reasoning-signal" aria-hidden="true"></span>
+                    <span class="reasoning-label">Ragionamento <span class="reasoning-phase">Concluso</span></span>
+                    <span class="generation-timer" aria-hidden="true" hidden></span>
+                    <span class="details-chevron" aria-hidden="true"></span>
+                </button>
+                <div class="reasoning-disclosure" inert>
+                    <div class="reasoning-scroll" tabindex="0" role="region" aria-label="Appunti del modello">
+                        <div class="reasoning-caption">Appunti del modello</div>
+                        <div class="reasoning-content"></div>
+                    </div>
+                </div>
             </div>
+            <div class="message-bubble bot"><div class="content"></div></div>
         </div>
     </template>
 
@@ -1206,6 +1358,7 @@
     <script src="brain_anatomy.js"></script>
     <script src="brain_view.js"></script>
     <script src="learning_ui.js"></script>
+    <script src="experience_lab_ui.js"></script>
     <script src="personality_portrait.js"></script>
     <script src="identity_3d.js"></script>
     <script src="personality_ui.js"></script>

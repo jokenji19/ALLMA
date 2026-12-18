@@ -125,3 +125,90 @@ def test_shared_power_policy_defers_optional_motor_then_recovers(tmp_path):
     obj.power_guard=lambda:False
     assert obj.route('Spiega una bussola')['status']=='thermal_pause'
     engine.close.assert_called_once()
+
+
+def test_preload_shares_one_engine_with_the_first_turn(tmp_path):
+    obj, engine, factory = runtime(tmp_path)
+    loading, finish_load, finished_turn = (threading.Event() for _ in range(3))
+    results = []
+
+    def load():
+        loading.set()
+        assert finish_load.wait(2)
+
+    def route():
+        results.append(obj.route('Spiega gli arcobaleni'))
+        finished_turn.set()
+
+    engine.load.side_effect = load
+    obj.preload(lambda: True)
+    assert loading.wait(2)
+    worker = threading.Thread(target=route)
+    try:
+        obj.preload(lambda: True)
+        worker.start()
+        assert not finished_turn.wait(.05)
+        engine.decide.assert_not_called()
+    finally:
+        finish_load.set()
+        worker.join(2)
+    assert results[0]['choice'] == 'reason'
+    factory.assert_called_once()
+    engine.load.assert_called_once()
+    assert not obj.store.path.exists()
+
+
+def test_preload_releases_on_pause_and_keeps_cancellation_responsive(tmp_path):
+    obj, engine, _ = runtime(tmp_path)
+    loading, finish_load, rechecking = (threading.Event() for _ in range(3))
+    foreground = threading.Event()
+    foreground.set()
+
+    class ObservedCancellation(threading.Event):
+        def is_set(self):
+            if getattr(self, 'checked', False):
+                rechecking.set()
+            self.checked = True
+            return super().is_set()
+
+    def load():
+        loading.set()
+        assert finish_load.wait(2)
+
+    cancelled = ObservedCancellation()
+    results = []
+    engine.load.side_effect = load
+    obj.preload(foreground.is_set)
+    assert loading.wait(2)
+    worker = threading.Thread(target=lambda: results.append(obj.route('Spiega gli arcobaleni', cancel_event=cancelled)))
+    worker.start()
+    try:
+        assert rechecking.wait(2)
+        cancelled.set()
+        worker.join(.5)
+        assert not worker.is_alive()
+        assert results[0]['status'] == 'cancelled'
+        foreground.clear()
+    finally:
+        finish_load.set()
+        worker.join(2)
+    with obj._preload_lock:
+        assert not obj.status()['loaded']
+    engine.close.assert_called_once()
+    engine.decide.assert_not_called()
+
+
+def test_preload_obeys_power_and_failed_speculation_allows_foreground_retry(tmp_path):
+    obj, engine, factory = runtime(tmp_path)
+    obj.power_guard = lambda: False
+    obj.preload(lambda: True)
+    with obj._preload_lock:
+        factory.assert_not_called()
+
+    obj.power_guard = lambda: True
+    engine.load.side_effect = [RuntimeError('unexpected load failure'), None]
+    obj.preload(lambda: True)
+    with obj._preload_lock:
+        assert not obj.status()['loaded']
+    assert obj.route('Spiega gli arcobaleni')['choice'] == 'reason'
+    assert engine.load.call_count == 2

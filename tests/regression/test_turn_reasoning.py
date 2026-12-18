@@ -67,6 +67,17 @@ def test_unresolved_turn_ui_and_edit_preserve_user_draft():
         cwd=Path(__file__).resolve().parents[2],check=True,capture_output=True,text=True)
 
 
+def test_independent_question_can_keep_useful_answer_after_wrong_self_introduction(core):
+    explanation = 'L’acqua attraversa gli spazi tra i granelli e scende nel letto di sabbia per gravità.'
+    core._llm.generate.return_value = 'Sono un modello linguistico. ' + explanation
+    result = core.process_message('u', core.start_conversation('u'),
+                                  'Come funziona la percolazione in un letto di sabbia?')
+    assert result.is_valid and result.content == explanation
+    assert result.metadata['recovery']['reason'] == 'identity_opening_removed'
+    assert result.metadata['turn_review']['initial_issues'] == ['identity_conflict']
+    core._llm.generate.assert_called_once()
+
+
 @pytest.mark.parametrize('wrapper', ['ALLMA. ', 'Certo! ', 'Ecco altri dettagli. '])
 def test_cosmetic_wrappers_do_not_make_a_copy_an_elaboration(wrapper):
     assert copied_without_progress(wrapper + OLD, OLD, 'Dimmi anche altro su di essa')

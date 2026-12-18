@@ -21,7 +21,7 @@ def bridge(monkeypatch, motion=True):
     exec(compile(ast.Module(body=methods,type_ignores=[]),str(source),'exec'),env)
     view=SimpleNamespace(_closed=False,running=True,_startup_revealed=False,_startup_ready=False,
                          _startup_reveal_event=Mock(),webview=Mock(),_evaluate_js=Mock(),is_android=True,
-                         call_js_function=Mock(),_start_polling=Mock())
+                         call_js_function=Mock(),_start_polling=Mock(),_completed_stream=None)
     view.reveal_startup=MethodType(env['reveal_startup'],view)
     view.resume=MethodType(env['resume'],view)
     return view

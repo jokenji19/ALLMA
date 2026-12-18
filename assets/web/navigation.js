@@ -9,7 +9,8 @@
     const titles = {chat:'Chat',settings:'Impostazioni',memory:'Memoria',dream:'Diario dei sogni',
         learning:'Cosa imparo', personality:'Identità e personalità', profile:'Il tuo profilo',voice:'Voce',diagnostics:'Diagnostica',
         'personality/options':'Opzioni di ALLMA','personality/appearance':'Aspetto','personality/history':'Identità ed evoluzione','personality/preview':'Prova animazione',
-        'settings/model':'Modello di ALLMA','settings/chat':'Aspetto e chat',
+        'settings/model':'Modelli','settings/chat':'Aspetto e chat','settings/laboratory':'Laboratorio',
+        'settings/lab-chat':'Chat del Laboratorio','settings/lab-procedure':'Procedure',
         'settings/notifications':'Notifiche','settings/internet':'Internet e fonti','settings/dreams':'Sogni e iniziativa','settings/data':'Dati e backup'};
     let stack = [{route:'chat',scroll:0}], cursor = 0, current = 'chat', waitingBack = false;
     const session = 'allma-pages-' + Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -37,6 +38,7 @@
     }
     function send(value) { if(window.pyBridge) window.pyBridge.postMessage(value); }
     function enter(route,previous) {
+        if(route==='chat') window.modelUI?.refreshActive();
         if(route==='voice' && previous!=='voice') window.enterVoiceScreen();
         if(route==='profile' && previous!=='profile') window.prepareProfileFields();
         if(route==='memory') send('__REQUEST_MEMORY_UPDATE__');
@@ -48,6 +50,9 @@
         if(route==='settings/notifications') window.notificationUI?.refresh();
         if(route==='settings/internet') window.webReferenceUI?.refresh();
         if(route==='settings/dreams') window.refreshDreamSettings?.();
+        if(route==='settings/laboratory') window.experienceLabUI?.enter();
+        if(route==='settings/lab-chat') window.experienceLabUI?.chat();
+        if(route==='settings/lab-procedure') window.experienceLabUI?.procedure();
     }
     function render(route,{restore=false}={}) {
         const previous=current;

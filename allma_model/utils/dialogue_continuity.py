@@ -264,8 +264,10 @@ class DialogueContinuity:
                 or (self.answered_checkin and wellbeing_question(answer)))
 
     def repeated_continuation_prefix(self, answer):
+        if not self.continuation or '```' in answer:
+            return False
         words = normalized(answer).split()
-        if not self.continuation or len(words) < 10 or '```' in answer:
+        if len(words) < 10:
             return False
         old = ' ' + (normalized(self.incomplete_answer) or self.previous) + ' '
         if not self.incomplete_answer:
@@ -275,9 +277,8 @@ class DialogueContinuity:
 
     def hold_prefix(self, answer):
         """Buffer a matching prefix until divergence; do not leak a full duplicate."""
-        current = normalized(answer)
         return (self.irrelevant_arithmetic(answer) or
-                (self.check_duplicate and (not current or self.previous.startswith(current))))
+                (self.check_duplicate and self.previous.startswith(normalized(answer))))
 
     def guidance(self):
         if not self.previous_answer:

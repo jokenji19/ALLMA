@@ -1,4 +1,4 @@
-"""Build a matched Python/native runtime from the same pinned source archive.
+"""Build Android llama.cpp b11960 with matching Python bindings.
 
 The CPU stays available independently of the optional OpenCL plugin.
 No unrelated llama.cpp checkout or host-built wheel may replace its ABI.
@@ -9,6 +9,14 @@ import json
 import hashlib
 import shutil
 import subprocess
+import tarfile
+from urllib.request import urlretrieve
+
+
+NATIVE_RELEASE = 'b11960'
+NATIVE_COMMIT = '8642541b255bfb5dc39cd351a178be09013a55d6'
+NATIVE_SHA256 = '2b37ffa871595f90b94164f6c510ad9a34bd7f94da21557cc9878587e163af37'
+RUNTIME_ID = 'allma-cpu-opencl-hexagon-b11960'
 
 
 class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
@@ -19,26 +27,67 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
     depends = ['setuptools', 'numpy', 'opencl_link']
     site_packages_name = 'llama_cpp'
     call_hostpython_via_targetpython = False
-    patches = ['patches/opencl-interactive.patch', 'patches/explicit-devices.patch']
+    patches = ['patches/explicit-devices.patch', 'patches/b11960-bindings.patch']
+    opencl_patch = 'patches/opencl-interactive.patch'
 
     def patch_digest(self):
         return hashlib.sha256(b''.join((Path(__file__).parent/name).read_bytes()
-                                      for name in self.patches)).hexdigest()
+                                      for name in [self.opencl_patch, *self.patches])).hexdigest()
+
+    def opencl_patch_digest(self):
+        return hashlib.sha256((Path(__file__).parent / self.opencl_patch).read_bytes()).hexdigest()
 
     def apply_patches(self, arch, build_dir=None):
         super().apply_patches(arch, build_dir)
         root=Path(build_dir or self.get_build_dir(arch.arch))
-        # p4a's old .patched marker predates the additive Python API patch.
+        # A cached recipe can already have a .patched marker from the old build.
         if '_allma_explicit_devices' not in (root/'llama_cpp/llama.py').read_text():
+            self.apply_patch(self.patches[0],arch.arch,build_dir=str(root))
+        if '"moe_cache_size"' not in (root/'llama_cpp/llama_cpp.py').read_text():
             self.apply_patch(self.patches[1],arch.arch,build_dir=str(root))
+
+    def native_source(self, root):
+        source_root = root / ('allma-' + NATIVE_RELEASE)
+        source = source_root / 'vendor' / 'llama.cpp'
+        stamp = source_root / 'source.patch.sha256'
+        patch = Path(__file__).parent / self.opencl_patch
+        patch_hash = self.opencl_patch_digest()
+        if stamp.is_file() and stamp.read_text() == patch_hash and (source/'CMakeLists.txt').is_file():
+            return source
+        archive = root / ('llama.cpp-' + NATIVE_RELEASE + '.tar.gz')
+        if not archive.exists():
+            partial = archive.with_suffix('.partial')
+            urlretrieve('https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/'
+                        + NATIVE_RELEASE, partial)
+            partial.replace(archive)
+        with archive.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != NATIVE_SHA256:
+                raise RuntimeError('llama.cpp source archive checksum mismatch')
+        vendor = source.parent
+        vendor.mkdir(parents=True, exist_ok=True)
+        extracted = vendor / ('llama.cpp-' + NATIVE_RELEASE)
+        if source.exists():
+            shutil.rmtree(source)
+        if extracted.exists():
+            shutil.rmtree(extracted)
+        with tarfile.open(archive, 'r:gz') as package:
+            package.extractall(vendor, filter='data')
+        extracted.rename(source)
+        subprocess.run(['patch', '--batch', '-p1', '-i', str(patch)], cwd=source_root, check=True)
+        stamp.write_text(patch_hash)
+        return source
 
     def should_build(self, arch):
         target = Path(self.ctx.get_python_install_dir(arch.arch)) / 'llama_cpp'
         try:
             metadata = json.loads((target / 'allma_runtime.json').read_text())
             manifest=json.loads((Path(__file__).parents[2]/'native_backend/hexagon/manifest.json').read_text())
-            return (metadata.get('runtime_id') != 'allma-cpu-opencl-hexagon-v3'
+            return (metadata.get('runtime_id') != RUNTIME_ID
+                    or metadata.get('source_commit') != NATIVE_COMMIT
+                    or metadata.get('lfm3') is not True
+                    or metadata.get('validated_contracts') is not True
                     or metadata.get('patch_set_sha256') != self.patch_digest()
+                    or metadata.get('patch_sha256') != self.opencl_patch_digest()
                     or metadata.get('hexagon') != manifest
                     or metadata.get('mtmd_vision') is not True
                     or not (target / 'libggml-opencl.so').is_file()
@@ -50,11 +99,11 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
 
     def build_arch(self, arch):
         root = Path(self.get_build_dir(arch.arch))
-        source = root/'vendor'/'llama.cpp'
-        # Fail early rather than shipping an engine which cannot load the model.
-        if 'qwen35' not in (source/'src'/'llama-arch.cpp').read_text():
-            raise RuntimeError('Pinned runtime does not support Qwen 3.5')
-        output = root/'build-allma-accelerated'
+        source = self.native_source(root)
+        architecture = (source/'src'/'llama-arch.cpp').read_text()
+        if not all(name in architecture for name in ('qwen35', 'lfm3')):
+            raise RuntimeError('Pinned runtime lacks Qwen 3.5 or LFM3')
+        output = root/('build-allma-' + NATIVE_RELEASE)
         headers = Recipe.get_recipe('opencl_headers', self.ctx).get_build_dir(arch.arch)
         link_root = Recipe.get_recipe('opencl_link', self.ctx).get_build_dir(arch.arch)
         link_library = Path(link_root) / 'allma-link-build/loader/libOpenCL.so'
@@ -77,7 +126,7 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             '-DLLAMA_BUILD_APP=OFF', '-DLLAMA_BUILD_SERVER=OFF',
             '-DLLAMA_CURL=OFF', '-DLLAMA_HTTPLIB=OFF'], env=env, check=True)
         subprocess.run(['cmake', '--build', str(output), '--parallel', '4',
-                        '--target', 'llama', 'mtmd'], env=env, check=True)
+                        '--target', 'llama', 'mtmd', 'ggml-opencl'], env=env, check=True)
         target = Path(self.ctx.get_python_install_dir(arch.arch))/'llama_cpp'
         if target.exists():
             shutil.rmtree(target)  # Generated package only; avoid stale backend ABI.
@@ -90,7 +139,7 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             shutil.copy2(path, target/name)
         optional=Path(__file__).parents[2]/'native_backend/hexagon'
         hexagon=json.loads((optional/'manifest.json').read_text())
-        if hexagon['source_commit'] != '0c1e57098bba43ac29e6e3b677cdceebdd22334f':
+        if hexagon['source_commit'] != NATIVE_COMMIT or hexagon['release'] != NATIVE_RELEASE:
             raise RuntimeError('Hexagon must match the pinned llama.cpp source')
         for name,digest in hexagon['files'].items():
             payload=(optional/name).read_bytes()
@@ -112,14 +161,14 @@ class LlamacppAndroidRecipe(CompiledComponentsPythonRecipe):
             binding.write_text(text)
         (target/'allma_runtime.json').write_text(json.dumps({
             'python_version':self.version, 'architecture':arch.arch,
-            'source_sha256':'832db0699007f1be95a7e41ef12e88926b02ba836461e36a36372db2760c1a2e',
-            'runtime_id':'allma-cpu-opencl-hexagon-v3', 'dynamic_backends':True,
+            'source_sha256':NATIVE_SHA256, 'source_commit':NATIVE_COMMIT, 'llama_cpp_release':NATIVE_RELEASE,
+            'runtime_id':RUNTIME_ID, 'dynamic_backends':True, 'validated_contracts':True,
             'explicit_devices':True, 'hexagon':hexagon,
             'patch_set_sha256':self.patch_digest(),
             'interactive_scheduling':True,
-            'patch_sha256':hashlib.sha256((Path(__file__).parent / self.patches[0]).read_bytes()).hexdigest(),
+            'patch_sha256':self.opencl_patch_digest(),
             'opencl_link_version':'2025.07.22',
-            'backends':['CPU', 'OpenCL', 'Hexagon'], 'qwen35':True, 'mtmd_vision':True}))
+            'backends':['CPU', 'OpenCL', 'Hexagon'], 'qwen35':True, 'mtmd_vision':True, 'lfm3':True}))
 
 
 recipe = LlamacppAndroidRecipe()

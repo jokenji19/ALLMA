@@ -162,6 +162,8 @@ def test_core_restored_selection_links_only_the_requested_local_motor(tmp_path,m
     brain=SimpleNamespace(_llm_ready=False,models_dir=str(models),db_path=str(tmp_path/'allma.db'),
         reasoning_engine=SimpleNamespace(),dream_manager=SimpleNamespace(tot=SimpleNamespace()),
         decision_runtime=object(),conversational_memory=object())
+    from types import MethodType
+    brain._link_inference = MethodType(ALLMACore._link_inference, brain)
     memory=brain.conversational_memory;engine=SimpleNamespace(llm=object())
     factory=Mock(return_value=engine)
     monkeypatch.setattr(wrapper,'LLAMA_CPP_AVAILABLE',True)
@@ -177,6 +179,14 @@ def test_core_restored_selection_links_only_the_requested_local_motor(tmp_path,m
     else:
         assert not brain._llm_ready and brain._model_selection_required
         factory.assert_not_called()
+
+
+def test_core_only_preference_resolves_without_loading_or_finding_model(tmp_path):
+    models = tmp_path / 'models'
+    models.mkdir()
+    path = tmp_path / 'model_binding.json'
+    path.write_text(json.dumps({'version': 1, 'enabled': False, 'model_name': None}))
+    assert saved_model_selection(models, path, include_backend=True) == (None, None, None)
 
 
 def test_missing_model_recovery_frontend():

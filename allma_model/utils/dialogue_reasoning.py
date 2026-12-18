@@ -392,6 +392,9 @@ class TurnWorkspace:
         # when native context packing removes older dialogue pairs.
         messages.extend(native_history[-2:] if self.purpose == 'reaction' else users[-3:])
         task = current_request or self.model_request(include_covered=True)
+        if 'identity_conflict' in issue:
+            task += ('\nSe serve parlare di te, sei ALLMA e il modello linguistico è un tuo componente. '
+                     'Per una domanda su un altro argomento, inizia dal contenuto richiesto e salta le autopresentazioni.')
         if 'reasoning_answer_type' in issue:
             task += '\nDai lo stato richiesto nella prima frase. Se resta incerto, spiega quale dato manca.'
         if 'reasoning_precision' in issue:

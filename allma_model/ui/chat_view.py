@@ -85,9 +85,26 @@ class ChatView(MDScreen):
             # Initialize with Model Path
             db_path = "allma.db"
             if platform == "android":
-                from allma_model.utils.runtime_storage import prepare_runtime_storage
+                from pathlib import Path
+                from jnius import autoclass
+                from allma_model.utils.runtime_storage import prepare_runtime_storage, consume_procedure_model_off_probe
                 storage_dir = prepare_runtime_storage(os.path.dirname(models_dir), os.getcwd())
                 db_path = os.path.join(storage_dir, "allma.db")
+                activity = autoclass('org.kivy.android.PythonActivity').mActivity
+                private_dir = Path(str(activity.getNoBackupFilesDir().getAbsolutePath()))
+                app_info = activity.getApplicationInfo()
+                debug_flag = autoclass('android.content.pm.ApplicationInfo').FLAG_DEBUGGABLE
+                self._procedure_directory = private_dir / 'experience_lab' / 'procedure'
+                self._procedure_model_off_probe = consume_procedure_model_off_probe(
+                    private_dir, debuggable=bool(app_info.flags & debug_flag))
+                isolated = private_dir / 'procedure-isolated-once'
+                if self._procedure_model_off_probe and isolated.is_file():
+                    # Keep bulk chat probes out of the user's history and learned rules.
+                    from tempfile import mkdtemp
+                    isolated.unlink()
+                    scratch = Path(mkdtemp(prefix='procedure-probe-', dir=str(activity.getCacheDir().getAbsolutePath())))
+                    db_path = str(scratch / 'allma.db')
+                    self._procedure_directory = scratch / 'experience_lab' / 'procedure'
             Thread(target=self._load_core,args=(db_path,models_dir,platform == 'android'),
                    daemon=True,name='ALLMA-ModelStartup').start()
         except Exception as error:
@@ -97,14 +114,22 @@ class ChatView(MDScreen):
         core = None
         try:
             core = ALLMACore(db_path=db_path, models_dir=models_dir, mobile_mode=mobile)
+            if getattr(self, '_procedure_directory', None) is not None:
+                core.procedure_store_dir = self._procedure_directory
+            core._procedure_model_off_probe = getattr(self, '_procedure_model_off_probe', False) is True
+            if core._procedure_model_off_probe:
+                # The one-shot probe also covers requests that fall through to
+                # the ordinary router. Leave the persisted preference alone.
+                core.decision_runtime.enabled = False
             def report_progress(dt):
                 if not self._startup_cancelled.is_set():
                     self.intro.set_progress(60)
             if not self._startup_cancelled.is_set():
                 Clock.schedule_once(report_progress)
-            if mobile and not self._startup_cancelled.is_set():
+            if mobile and not core._procedure_model_off_probe and not self._startup_cancelled.is_set():
                 core._ensure_mobile_llm()
                 if (getattr(core, '_llm_ready', False) is not True
+                        and getattr(core, '_llm_disabled', False) is not True
                         and getattr(core, '_model_selection_required', False) is not True):
                     raise RuntimeError('Non riesco a caricare il modello. Riapri ALLMA per riprovare.')
             if self._startup_cancelled.is_set():
@@ -133,11 +158,19 @@ class ChatView(MDScreen):
             self.intro.set_stage('Avvio non riuscito',error,1,busy=False)
             return
         self.core = core
-        self.intro.set_stage('Apro la chat…',
-            'Scegli il modello nelle Impostazioni.' if getattr(core,'_model_selection_required',False) is True
-            else 'Modello e memoria sono pronti.',2)
+        if getattr(core, '_procedure_model_off_probe', False) is True:
+            status = 'Avvio di prova con il modello spento.'
+        elif getattr(core, '_llm_disabled', False) is True:
+            status = 'Core e memoria sono pronti.'
+        elif getattr(core, '_model_selection_required', False) is True:
+            status = 'Scegli il modello nelle Impostazioni.'
+        else:
+            status = 'Modello e memoria sono pronti.'
+        self.intro.set_stage('Apro la chat…', status, 2)
         try:
+            from kivy.app import App
             from allma_model.ui.webview_bridge import WebViewBridge
+            core.set_foreground(not getattr(App.get_running_app(), '_paused', False))
             # Start a conversation session
             self.chat_session = ChatSession(lambda: self.core.start_conversation("user_default"))
             self.conversation_id = self.chat_session.conversation_id
@@ -418,8 +451,6 @@ class ChatView(MDScreen):
             # Register UI Output Callback with Core (For Proactive Messages)
             if hasattr(self.core, 'register_output_callback'):
                 self.core.register_output_callback(self._handle_core_output)
-                from kivy.app import App
-                self.core.set_foreground(not getattr(App.get_running_app(), '_paused', False))
                 if self.core._current_user_id is None:
                     self.core._current_user_id = 'user_default'
                 
@@ -504,7 +535,6 @@ class ChatView(MDScreen):
                    kwargs=options, daemon=True).start()
         except Exception:
             self.chat_session.finish(turn)
-            self.bridge.call_js_function('newChatFailed')
             raise
         return True
 
@@ -515,6 +545,7 @@ class ChatView(MDScreen):
             self.bridge.call_js_function('chatNotice', '"Attendi la risposta o premi Interrompi."')
             return
 
+        terminal = None
         try:
             # Call the ACTUAL Core API
             print("Processing user message")
@@ -565,7 +596,7 @@ class ChatView(MDScreen):
             origin = response_origin(processed_response.metadata, processed_response.is_valid)
             if processed_response.is_valid and processed_response.content.strip() and origin.get('kind') != 'research_choices':
                 origin['feedback_id'] = response_id(processed_response.metadata)
-            self.bridge.end_stream(processed_response.content, turn.request_id,
+            terminal = self.bridge.end_stream(processed_response.content, turn.request_id,
                 origin=origin,
                 generation=(getattr(processed_response, 'metadata', None) or {}).get('generation', {}),
                 **({'plan_review':processed_response.metadata['goal_plan_review']}
@@ -621,7 +652,7 @@ class ChatView(MDScreen):
                 self._voice_state('idle', 'Risposta interrotta. Tocca il microfono per parlare.')
             from allma_model.core.learning_insights import response_origin
             generation={'status':'cancelled'}
-            self.bridge.end_stream('', turn.request_id, generation=generation,
+            terminal = self.bridge.end_stream('', turn.request_id, generation=generation,
                 origin=response_origin({'generation':generation},False))
         except Exception:
             import logging
@@ -629,13 +660,16 @@ class ChatView(MDScreen):
             self._voice_state('error', 'Non sono riuscita a completare la risposta.')
             from allma_model.core.learning_insights import response_origin
             generation={'status':'inference_error'}
-            self.bridge.end_stream('', turn.request_id, generation=generation,
-                origin=response_origin({'generation':generation},False))
+            if terminal is None:
+                terminal = self.bridge.end_stream('', turn.request_id, generation=generation,
+                    origin=response_origin({'generation':generation},False))
         finally:
             try:
                 import json
-                conversation = self.chat_session.finish(turn)
-                self.bridge.call_js_function("turnFinished", json.dumps(turn.request_id))
+                try:
+                    conversation = self.chat_session.finish(turn)
+                finally:
+                    self.bridge.finish_turn(turn.request_id, terminal)
                 if conversation is not None:
                     self.conversation_id = conversation
                     self.bridge.call_js_function('newChatReady', json.dumps(conversation))

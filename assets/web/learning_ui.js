@@ -394,6 +394,17 @@
         summary.textContent = 'Origine'; summary.setAttribute('aria-label', 'Origine: ' + origin.label);
         text.textContent = origin.label + '. ' + origin.detail;
         details.append(summary, text);
+        if (origin.kind === 'computation' && Array.isArray(origin.premises) && origin.premises.length) {
+            const premises = document.createElement('ul');
+            premises.setAttribute('aria-label', 'Premesse del calcolo');
+            for (const quote of origin.premises) {
+                if (typeof quote !== 'string') continue;
+                const item = document.createElement('li');
+                item.textContent = quote;
+                premises.append(item);
+            }
+            details.append(premises);
+        }
         if (['weather', 'web_search', 'local_science', 'fact_review'].includes(origin.kind)
                 || (origin.kind === 'incomplete' && origin.reason === 'factual_conflict' && origin.citation)) {
             const badge=document.createElement('span');badge.className='message-reference-badge';

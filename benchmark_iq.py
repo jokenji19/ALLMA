@@ -144,6 +144,7 @@ class CognitiveBenchmark:
             # Share only the native model, not personality/history/learning stores.
             self.brain._llm = getattr(existing_brain, '_llm', None)
             self.brain._llm_ready = self.brain._llm is not None
+            self.brain._llm_disabled = getattr(existing_brain, '_llm_disabled', False) is True
             self.brain.reasoning_engine.llm = self.brain._llm
             self.brain.dream_manager.llm_wrapper = self.brain._llm
             self.brain.dream_manager.tot.llm = self.brain._llm

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
+import json
 import re
 
 from .exact_calculation import terminating_decimal
@@ -365,21 +366,22 @@ def _under(a,b):
     return top < bottom
 
 
-def _render(facts, shape, original, unparsed=None, gap=None):
-    def verbatim(text):
-        pattern=r'\s+'.join(re.escape(word) for word in text.split())
-        return match[0] if (match:=re.search(pattern,original)) else text
+def verbatim_quantity_clause(text, original):
+    pattern = r'\s+'.join(re.escape(word) for word in text.split())
+    return match[0] if (match := re.search(pattern, original)) else text
 
+
+def _render(facts, shape, original, unparsed=None, gap=None):
     relations = tuple(
-        Relation(f'quantity_{f.role}',f.item,f.amount.value,f.text,source=verbatim(f.text),
+        Relation(f'quantity_{f.role}',f.item,f.amount.value,f.text,source=verbatim_quantity_clause(f.text,original),
                  precision=f.amount.precision,target=f.category or None) for f in facts)
     goal_noun = shape.noun or facts[0].item
     goal = Relation('quantity_goal',goal_noun,shape.category or 'total',shape.request,
-                    source=verbatim(shape.request),basis='user_request')
+                    source=verbatim_quantity_clause(shape.request,original),basis='user_request')
     relations = (*relations,goal)
     if gap:
         relations = (*relations,Relation('information_gap',gap.subject,gap.kind,gap.text,
-                                         source=verbatim(gap.text),
+                                         source=verbatim_quantity_clause(gap.text,original),
                                          basis='user_request' if shape.unlisted else 'user_statement'))
     workspace = ReasoningWorkspace(relations)
     _,approx,interval,conflict,clarify,category_prompt = wording = _LABELS[shape.language]
@@ -517,3 +519,25 @@ def quantity_semantic_reply(message):
     if any(f.amount.precision=='exact' and f.amount.value<0 for f in facts):
         return None
     return _render(facts,shape,message,unparsed,gap)
+
+
+def verified_numeric_json(body, key):
+    """Serialize an exact quantity result when the request identifies its goal."""
+    if not body:
+        return None
+    explicit_question = body.endswith('?')
+    if not explicit_question:
+        if key.casefold() not in {'rimaste', 'rimasti', 'rimanenti', 'restanti'}:
+            return None
+        body = body.rstrip('.; ') + '. Quante ne rimangono?'
+    result = quantity_semantic_reply(body + ' Rispondi solo con un numero.')
+    if result is None:
+        return None
+    (value, source, _), proof = result
+    if source != 'verified_calculation' or proof.get('precision') != 'exact':
+        return None
+    if not explicit_question and not {'add', 'subtract'} & set(proof['roles']):
+        return None
+    if not re.fullmatch(r'-?(?:0|[1-9]\d*)(?:\.\d+)?', value):
+        return None
+    return '{' + json.dumps(key, ensure_ascii=False) + ':' + value + '}', proof

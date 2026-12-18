@@ -11,7 +11,7 @@ import logging
 import os
 from allma_model.utils.generation_control import GenerationCancelled, check_cancelled
 from allma_model.learning_system.answer_recall import AnswerRecall, feedback_kind
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from allma_model.core.autobiographical_identity import (
     grounded_reply, history_eligible, identity_conflict, system_instruction, POLICY_VERSION, unsupported_personal_claim, normalized,
 )
@@ -141,6 +141,9 @@ class ALLMACore:
         from allma_model.utils.public_references import PublicReferences
         from allma_model.utils.saved_references import SavedReferences
         from pathlib import Path
+        self.procedure_store_dir = Path(db_path).resolve().parent / 'experience_lab' / 'procedure'
+        self._procedure_model_off_probe = False
+        self._llm_disabled = False
         self.public_references = PublicReferences(db_path, Path(db_path).resolve().parent/'web_access.json')
         self.saved_references = SavedReferences(db_path)
         self.project_tracker = project_tracker or ProjectTracker(db_path)
@@ -697,66 +700,54 @@ class ALLMACore:
         self._active_conversation = (user_id, conversation_id)
         return conversation_id
 
+    def _link_inference(self, engine):
+        self._llm = engine
+        self.reasoning_engine.llm = engine
+        self.dream_manager.llm_wrapper = engine
+        self.dream_manager.tot.llm = engine
+        self._llm_ready = engine is not None
+        self._owns_llm = engine is not None
+
+    def _set_inference_disabled(self, disabled):
+        self._llm_disabled = disabled
+        self.decision_runtime.suspended = disabled
+        if disabled:
+            self.decision_runtime.release()
+
     def _ensure_mobile_llm(self):
-        """Build 151: Activation of MobileGemmaWrapper"""
-        if getattr(self, '_llm_ready', False):
+        """Load the selected adapter, leaving the Core available on failure or opt-out."""
+        if (getattr(self, '_procedure_model_off_probe', False) is True
+                or getattr(self, '_llm_disabled', False) is True
+                or getattr(self, '_llm_ready', False) or not self.models_dir):
             return
-
+        from pathlib import Path
+        from allma_model.llm.inference import open_engine
+        from allma_model.llm.model_binding import saved_model_selection, ModelSelectionRequired
+        binding_path = Path(self.db_path).resolve().parent / 'model_binding.json'
+        self._model_selection_required = False
         try:
-            from allma_model.llm.mobile_gemma_wrapper import MobileGemmaWrapper, LLAMA_CPP_AVAILABLE
-            import allma_model.llm.mobile_gemma_wrapper as raw_module
-            logging.info(f"DEBUG: Loaded MobileGemmaWrapper from {raw_module.__file__}")
-            logging.info(f"DEBUG: LLAMA_CPP_AVAILABLE value is: {LLAMA_CPP_AVAILABLE}")
-            
-            if not LLAMA_CPP_AVAILABLE:
-                msg = f"ALANTURING_MARKER: llama-cpp-python not found (LLAMA_CPP_AVAILABLE=False). Source: {raw_module.__file__}"
-                logging.warning(msg)
-                self._mobile_llm_error = msg
+            selected, reasoning, backend = saved_model_selection(self.models_dir, binding_path, include_backend=True)
+            if selected is None:
+                self._set_inference_disabled(True)
+                self._mobile_llm_error = None
                 return
-
-            if not self.models_dir:
-                logging.warning("Models directory not provided. LLM disabled.")
-                return
-
-            logging.info(f"Initializing Mobile LLM from: {self.models_dir}")
-            from pathlib import Path
-            from allma_model.llm.model_binding import saved_model_selection,ModelSelectionRequired
-            binding_path = Path(self.db_path).resolve().parent/'model_binding.json'
-            self._model_selection_required=False
-            try:
-                selected,reasoning=saved_model_selection(self.models_dir,binding_path)
-            except ModelSelectionRequired as error:
-                self._model_selection_required=True
-                self._mobile_llm_error=str(error)
-                return
-            options = {'model_name':selected.name, 'reasoning':reasoning}
-            self._llm = MobileGemmaWrapper(
-                **options,
-                models_dir=self.models_dir,
-                system_monitor=getattr(self, 'system_monitor', None)
-            )
-            
-            if self._llm.llm:
-                self._owns_llm = True
-                self._llm_ready = True
-                # Link LLM to Reasoning Engine
-                self.reasoning_engine.llm = self._llm
-                self.dream_manager.llm_wrapper = self._llm
-                self.dream_manager.tot.llm = self._llm
-                self.dream_manager.decision_runtime = self.decision_runtime
-                logging.info("✅ Mobile Engine (Gemma) Activated & Linked to Reasoning Engine.")
-            else:
-                logging.error("❌ Failed to load Mobile Engine.")
-                
-        except Exception as e:
-            error_msg = f"Critical error initializing Mobile LLM: {str(e)}"
-            logging.error(error_msg)
+            options = {'backend_preference': 'cpu'} if backend == 'cpu' else {}
+            engine = open_engine(self.models_dir, selected.name, reasoning=reasoning,
+                                 system_monitor=getattr(self, 'system_monitor', None), **options)
+            if not engine.llm:
+                engine.close()
+                raise RuntimeError('Il modello non si è caricato.')
+            self._link_inference(engine)
+            self.dream_manager.decision_runtime = self.decision_runtime
+            self._mobile_llm_error = None
+        except ModelSelectionRequired as error:
+            self._model_selection_required = True
+            self._mobile_llm_error = str(error)
+        except Exception as error:
+            logging.warning('Motore selezionato non disponibile: %s', type(error).__name__)
             self._llm_ready = False
-            self._mobile_llm_error = error_msg
-
-        # Also capture missing dependency error if not raised as exception above
-        if not getattr(self, '_llm_ready', False) and not getattr(self, '_mobile_llm_error', None):
-             self._mobile_llm_error = "llama-cpp-python import failed (LLAMA_CPP_AVAILABLE=False). Check logcat for dlopen errors."
+            self._model_selection_required = True
+            self._mobile_llm_error = 'Il modello selezionato non si è caricato. Scegline uno o usa il Core.'
 
     def probe_model(self, message, max_tokens=256, thought_budget=64, seed=20261012, cancel_event=None, support_strategy='minimal', reasoning_mode='bounded'):
         """Diagnostic minimal dialogue; never write to ALLMA personal state."""
@@ -808,68 +799,88 @@ class ALLMACore:
             finally:
                 self._user_active.clear()
 
-    def switch_model(self, model_name, reasoning=None):
-        """Replace only the native motor; never reset identity, memories or learning."""
+    def switch_model(self, model_name, reasoning=None, *, backend_preference=None):
+        """Replace only the native engine, or enter persistent Core-only mode."""
+        if getattr(self, '_procedure_model_off_probe', False) is True:
+            raise RuntimeError('Il modello è spento per questa sessione di prova.')
         from pathlib import Path
+        from allma_model.llm.inference import open_engine, engine_requirement
         from allma_model.llm.model_binding import select_model
-        from allma_model.llm.mobile_gemma_wrapper import MobileGemmaWrapper
+        from allma_model.llm.model_catalog import model_info
         from allma_model.utils.persistence import atomic_write_json
+
         with self._lock:
             if self._shutdown_event.is_set() or self._user_active.is_set() or getattr(self, '_benchmark_active', False) or self.dream_manager.is_dreaming:
-                raise RuntimeError('Wait for conversation, benchmark and dream work to finish')
+                raise RuntimeError('Attendi la fine della risposta, del benchmark o del sogno.')
             if reasoning is not None and type(reasoning) is not bool:
                 raise ValueError('Reasoning capability must be explicitly boolean')
-            selected = select_model(self.models_dir, model_name)
+            if backend_preference not in (None, 'auto', 'cpu'):
+                raise ValueError('Backend non disponibile')
+            selected = select_model(self.models_dir, model_name) if model_name is not None else None
+            if selected and (requirement := engine_requirement(model_info(selected.name) or {})):
+                raise ValueError(requirement)
             old = getattr(self, '_llm', None)
             old_name = Path(old.model_path).name if old is not None else None
             old_reasoning = old.binding.reasoning if old is not None else None
-            if old_name == selected.name and (reasoning is None or reasoning == old_reasoning) and getattr(self, '_llm_ready', False):
-                return {'model_name':old_name,'changed':False}
+            old_backend = getattr(old, 'backend_preference', None)
+            old_disabled = getattr(self, '_llm_disabled', False) is True
+            backend = old_backend if backend_preference is None else 'cpu' if backend_preference == 'cpu' else None
+            if selected is None and old_disabled:
+                return {'model_name': None, 'changed': False}
+            if (selected is not None and old_name == selected.name and (reasoning is None or reasoning == old_reasoning)
+                    and backend == old_backend and getattr(self, '_llm_ready', False)):
+                return {'model_name': old_name, 'changed': False}
             if old is not None and not self._owns_llm:
                 raise RuntimeError('A borrowed model cannot be replaced by this core')
             self._model_switching = True
             self._user_active.set()
-            def link(engine):
-                self._llm = engine
-                self.reasoning_engine.llm = engine
-                self.dream_manager.llm_wrapper = engine
-                self.dream_manager.tot.llm = engine
-                self._llm_ready = engine is not None
-                self._owns_llm = engine is not None
             candidate = None
             try:
                 if old is not None:
-                    old.close()  # Avoid loading two native models in phone RAM.
-                link(None)
-                candidate = MobileGemmaWrapper(self.models_dir, model_name=selected.name,
-                    system_monitor=self.system_monitor, reasoning=reasoning)
-                if candidate.llm is None:
-                    raise RuntimeError('Native model could not be loaded')
+                    old.close()  # Avoid loading two native engines in phone RAM.
+                self._link_inference(None)
+                settings = {'version': 1}
+                if selected is None:
+                    settings.update(enabled=False, model_name=old_name)
+                else:
+                    options = {'backend_preference': backend} if backend else {}
+                    candidate = open_engine(self.models_dir, selected.name, system_monitor=self.system_monitor,
+                                            reasoning=reasoning, **options)
+                    if candidate.llm is None:
+                        raise RuntimeError('Il nuovo modello non si è caricato.')
+                    settings.update(model_name=selected.name, reasoning=candidate.binding.reasoning)
+                    if backend:
+                        settings['backend'] = backend
                 if self._shutdown_event.is_set():
-                    raise RuntimeError('ALLMA closed during model loading')
-                atomic_write_json(Path(self.db_path).resolve().parent/'model_binding.json',
-                    {'version':1,'model_name':selected.name,'reasoning':candidate.binding.reasoning})
-                link(candidate)
+                    raise RuntimeError('ALLMA è stata chiusa durante il cambio.')
+                atomic_write_json(Path(self.db_path).resolve().parent / 'model_binding.json', settings)
+                self._link_inference(candidate)
+                self._set_inference_disabled(selected is None)
                 self._mobile_llm_error = None
                 self._model_selection_required = False
-                return {'model_name':selected.name,'architecture':candidate.binding.architecture,'changed':True}
+                return {'model_name': model_name, 'changed': True,
+                        'architecture': candidate.binding.architecture if candidate else None}
             except Exception as error:
                 if candidate is not None:
                     candidate.close()
-                if old_name and not self._shutdown_event.is_set():
+                if old_name and self._llm is not old and not self._shutdown_event.is_set():
                     try:
-                        restored = MobileGemmaWrapper(self.models_dir, model_name=old_name,
-                            system_monitor=self.system_monitor, reasoning=old_reasoning)
+                        options = {'backend_preference': old_backend} if old_backend else {}
+                        restored = open_engine(self.models_dir, old_name, system_monitor=self.system_monitor,
+                                               reasoning=old_reasoning, **options)
                         if restored.llm is None:
-                            raise RuntimeError('Previous native model could not be restored')
-                        link(restored)
-                    except Exception as restore_error:
-                        link(None)
-                        self._mobile_llm_error = str(restore_error)
-                raise RuntimeError('Model change failed; personal state was preserved') from error
+                            raise RuntimeError('Impossibile ricaricare il modello precedente.')
+                        self._link_inference(restored)
+                    except Exception:
+                        self._link_inference(None)
+                        self._mobile_llm_error = 'Il modello precedente va riattivato dalle impostazioni.'
+                        self._model_selection_required = True
+                raise RuntimeError('Cambio non riuscito. I dati personali sono conservati.') from error
             finally:
                 self._model_switching = False
                 self._user_active.clear()
+                if candidate is not None and self._llm is candidate:
+                    self.preload_decider()
 
     def _detect_language_request(self, message: str) -> Optional[str]:
         if not message:
@@ -1533,7 +1544,9 @@ class ALLMACore:
         self.brain_activity.emit('tools' if text_tool or deduction or source in ('verified_calculation','calculation_error') else
                                  'identity' if source == 'origin_identity' else 'personality_style' if source.startswith('personality_') else 'memory','completed')
         check_cancelled(cancel_event)
-        valid_grounded = source not in ('calculation_error', 'text_count_unavailable', 'text_count_clarification', 'goal_unavailable', 'reference_no_new','reference_unavailable')
+        valid_grounded = source not in ('calculation_error', 'text_count_unavailable', 'text_count_clarification',
+                                        'goal_unavailable', 'reference_no_new', 'reference_unavailable',
+                                        'device_time_unavailable')
         metadata = {'is_valid': valid_grounded, 'identity_policy': POLICY_VERSION,
                     'source': source, 'evidence': evidence, 'user_id': user_id,
                     'knowledge_verified': source in ('verified_calculation', 'verified_text_count', 'verified_text_transform', 'verified_deduction'),
@@ -1788,6 +1801,23 @@ class ALLMACore:
             from allma_model.utils.runtime_capabilities import capability_reply, self_description_reply
             attempt_history = self.conversational_memory.recent_messages(64,conversation_id=conversation_id,
                 predicate=lambda m: (m.user_id or m.metadata.get('user_id'))==user_id)
+            from allma_model.utils.conversation_opening import clock_reply, greeting_preference
+            if opening_preference := greeting_preference(message, attempt_history):
+                return self._finish_grounded_turn(user_id, conversation_id, message,
+                    (opening_preference, 'conversation_opening_preference', []),
+                    cancel_event=cancel_event, stream_callback=stream_callback)
+            from allma_model.experience_lab.procedure_chat import automatic_procedure_reply, procedure_reply
+            from allma_model.experience_lab.procedure_learning_chat import procedure_learning_reply
+            from allma_model.experience_lab.qualitative_chat import qualitative_reply
+            check_cancelled(cancel_event)
+            learned = (qualitative_reply(message, attempt_history, self.procedure_store_dir, user_id, conversation_id)
+                       or procedure_learning_reply(message, attempt_history, self.procedure_store_dir, user_id, conversation_id)
+                       or procedure_reply(message, attempt_history, self.procedure_store_dir, owner=user_id)
+                       or automatic_procedure_reply(message, self.procedure_store_dir, owner=user_id))
+            if learned is not None:
+                grounded, decision = learned
+                return self._finish_grounded_turn(user_id, conversation_id, message, grounded,
+                    cancel_event=cancel_event, stream_callback=stream_callback, decision=decision)
             from allma_model.utils.label_deduction import label_deduction_reply
             from allma_model.utils.relational_reasoning import relational_reasoning_reply
             from allma_model.utils.premise_dialogue import premise_reply
@@ -1940,7 +1970,7 @@ class ALLMACore:
             if not style_grounded and preferences_question(message):
                 style_grounded = (describe_preferences(self.coalescence_processor.expression_view(user_id)),
                                   'personality_style_summary', [])
-            grounded = (style_grounded or literal_memory or calculation_reply(message)
+            grounded = (style_grounded or literal_memory or clock_reply(message, self._tool_system_time) or calculation_reply(message)
                         or text_transform_reply(message)
                         or text_count_reply(message, history=attempt_history, suggestion=tool_suggestion, execute=lambda request:
                             self.brain_activity.call('tools', count_request, request))
@@ -1955,16 +1985,47 @@ class ALLMACore:
                     cancel_event=cancel_event, stream_callback=stream_callback, decision=literal_decision)
 
             from allma_model.utils.local_science import local_science_reply
-            from allma_model.utils.fact_verification import bundled_fact_reply, review_fact, target_for
-            factual_target = target_for(message)
+            from allma_model.utils.fact_verification import bundled_fact_reply, contextual_fact_target, review_fact, target_for
+            from allma_model.utils.public_references import person_or_group_question, public_topic
+            from allma_model.utils.response_guidance import contextual_denial, correction_language
+            from allma_model.core.response_feedback import record_chat_correction
+            from allma_model.core.autobiographical_identity import response_disputed
+            from allma_model.utils.output_contract import requested_contract
+            factual_target = target_for(message) or contextual_fact_target(message, attempt_history)
+            corrected_question = None
+            implicit_correction = None
+            if len(attempt_history) >= 2 and requested_contract(message) is None:
+                original, disputed = attempt_history[-2:]
+                if (original.role == 'user' and disputed.role == 'assistant'
+                        and (history_eligible(disputed) or response_disputed(disputed.metadata))):
+                    prior_fact = target_for(original.content) or contextual_fact_target(
+                        original.content, attempt_history[:-2])
+                    implicit = contextual_denial(message, disputed.content)
+                    language = correction_language(message) or implicit
+                    if language and (prior_fact or (person_or_group_question(original.content)
+                                                   and public_topic(original.content))):
+                        check_cancelled(cancel_event)
+                        corrected_question = original.content
+                        implicit_correction = implicit
+                        if disputed.metadata.get('factual_status') != 'supported_by_bundled_reference':
+                            record_chat_correction(self, user_id, original, disputed, message)
+                        if prior_fact and language in prior_fact.primary.answers:
+                            factual_target = replace(prior_fact, language=language)
             bundled_reference = bundled_fact_reply(factual_target, message) if factual_target else None
             reference = local_science_reply(message)
             if bundled_reference and not reference:
                 settings = self.public_references.status()
-                if not (settings['enabled'] and settings.get('expanded')):
+                web_first = (settings['enabled'] and not corrected_question
+                             and (settings.get('expanded') or person_or_group_question(message)))
+                if factual_target.primary.local_first or not web_first:
                     reference = bundled_reference
             if reference:
                 explanation, review = reference
+                if corrected_question:
+                    prefixes = {'it': 'Rettifico la risposta precedente. ', 'en': 'Here is the correction. ',
+                                'es': 'Corrijo mi respuesta anterior. '}
+                    if disputed.metadata.get('factual_status') != 'supported_by_bundled_reference':
+                        explanation = (prefixes[factual_target.language] + explanation[0], *explanation[1:])
                 return self._finish_grounded_turn(user_id, conversation_id, message, explanation,
                     cancel_event=cancel_event, stream_callback=stream_callback, reference_review=review)
 
@@ -2034,7 +2095,10 @@ class ALLMACore:
             turn_workspace = TurnWorkspace.build(message, continuity, recall_history)
             recall_context['dialogue_policy_version'] = DIALOGUE_POLICY
             recall_context['turn_reasoning_version'] = REASONING_POLICY
-            from allma_model.utils.output_contract import requested_contract, requested_sentence_count, requested_word_limit, word_count
+            from allma_model.utils.output_contract import (
+                numeric_json_request, requested_contract, requested_sentence_count,
+                requested_word_limit, valid_numeric_json_field, word_count,
+            )
             from allma_model.utils.public_references import (
                 explicit_research, freshness_requested, local_only_request, person_or_group_question,
                 public_topic, research_followup, research_language, research_subject, subject_reference,
@@ -2053,7 +2117,6 @@ class ALLMACore:
             from allma_model.utils.research_choices import (
                 broad_topic, campaign_scope, focus_choices, matches_overview, search_command, selected_research_focus,
             )
-            from allma_model.utils.response_guidance import is_explicit_correction
             from allma_model.core.response_feedback import latest_correction
             from allma_model.utils.web_search import (
                 broad_web_request, comparison_terms, compose_web_answer, feed_plan, public_web_question, render_web_passages,
@@ -2078,6 +2141,8 @@ class ALLMACore:
             if turn_workspace.interrupted:
                 factual_target = target_for(task_request)
             contract = requested_contract(task_request)
+            numeric_json = numeric_json_request(task_request) if contract == 'json' else None
+            numeric_json_key = numeric_json[0] if numeric_json else None
             word_limit = requested_word_limit(task_request)
             sentence_limit = requested_sentence_count(task_request)
             from allma_model.utils.chat_signals import CHAT_REGISTER, emoji_count, requested_emoji_count
@@ -2140,18 +2205,7 @@ class ALLMACore:
                         reference_review={'basis': 'research_choices', 'network_used': reference_result['network_used'],
                                           'truth_verified': False, 'choices': scope},
                         reference_revision=reference_result.get('authorization_revision'))
-                disputed_identity = None
-                if len(attempt_history) >= 2 and is_explicit_correction(message):
-                    original, disputed = attempt_history[-2:]
-                    if (original.role == 'user' and disputed.role == 'assistant' and not technical_notice(disputed)
-                            and person_or_group_question(original.content) and public_topic(original.content)):
-                        # A downvote removes the old answer from model context.
-                        # The original user question can still identify what to verify.
-                        if key := disputed.metadata.get('recall_key'):
-                            self.answer_recall.feedback(key, user_id,
-                                disputed.metadata.get('recall_event') or disputed.timestamp.isoformat(), False)
-                        if web_enabled and not local_only_request(original.content):
-                            disputed_identity = original.content
+                disputed_identity = corrected_question if web_enabled and not local_only_request(corrected_question or '') else None
                 identity_question = contextual_identity_question(message, recall_history)
                 resume_reference = bool(continuity.incomplete_answer and web_enabled
                     and not local_only_request(continuity.reference_content) and public_topic(continuity.reference_content))
@@ -2413,8 +2467,21 @@ class ALLMACore:
                                       'retrieval_status':'source_format_unsupported', 'network_used':False})
             if bundled_reference:
                 return deliver_local_fact(reference_result)
+            if implicit_correction and corrected_question:
+                # The note is preserved with the disputed answer. A different
+                # unsupported generation cannot resolve this disagreement.
+                note = {
+                    'it': 'Ho preso nota della tua correzione. Per confermare il punto che contesti, mi serve una fonte che lo chiarisca.',
+                    'en': 'I’ve recorded your correction. To resolve the disagreement, I need a source that addresses the disputed point.',
+                    'es': 'He anotado tu corrección. Para confirmar el punto que cuestionas, necesito una fuente que lo aclare.',
+                }[implicit_correction]
+                return self._finish_grounded_turn(user_id, conversation_id, message,
+                    (note, 'correction_pending_source', []), cancel_event=cancel_event, stream_callback=stream_callback,
+                    reference_review={'basis': 'user_report', 'truth_verified': False,
+                                      'network_used': reference_result['network_used']})
             recall_key = self.answer_recall.key(user_id, message, recall_history, recall_context)
             answer_correction = latest_correction(self.conversational_memory, user_id, message, conversation_id)
+            from allma_model.utils.dialogue_output import project_answer
             feedback = None if continuity.factual_correction else feedback_kind(message)
             recalled = None
             recall_source = None
@@ -2466,11 +2533,14 @@ class ALLMACore:
                 record = self.answer_recall.lookup(recall_key, user_id)
                 if (record and (word_limit is None or word_count(record['answer']) <= word_limit)
                         and (emoji_limit is None or emoji_count(record['answer']) == emoji_limit)
+                        and (numeric_json_key is None or valid_numeric_json_field(record['answer'], numeric_json_key))
                         and not continuity.duplicate(record['answer']) and not identity_conflict(record['answer'])
                         and not (factual_target and review_fact(factual_target, record['answer'])['status'] == 'conflict')
                         and not unsupported_personal_claim(record['answer'], message)):
-                    recalled = record['answer']
-                    recall_source = 'confirmed_answer_recall'
+                    projected = project_answer(record['answer'], message, continuity=continuity).text
+                    if projected and not continuity.duplicate(projected):
+                        recalled = projected
+                        recall_source = 'confirmed_answer_recall'
             if recalled is not None:
                 check_cancelled(cancel_event)
                 metadata = {'source': recall_source, 'is_valid': True, 'user_id': user_id,
@@ -2608,6 +2678,19 @@ class ALLMACore:
                          "learned_emotion_aliases": self.coalescence_processor.learned_emotion_aliases(user_id)},
                 llm_client=current_llm
             )
+            if (sentence_limit == 2 and contract is None and turn_workspace.purpose == 'request'
+                    and not turn_workspace.independent
+                    and not explicit_memory_request(message)
+                    and emotional_state.context.get('emotion_analysis', {}).get('evidence')):
+                previous_request = next((item.content for item in reversed(history) if item.role == 'user'), '')
+                if requested_contract(previous_request) == 'json':
+                    # Keep the archive intact. The preceding structured task is
+                    # a separate subject from the new self-reported experience.
+                    turn_workspace = replace(turn_workspace, independent=True, previous='', preceding_questions=())
+                    turn_decision['reasoning_history_turns_removed'] = before_focus
+                    native_history = []
+                    conversation_history_str = ''
+                    use_personal_memory = False
             from allma_model.emotional_system.relational_perception import plan as relational_plan
             relational = self.brain_activity.call('understanding', relational_plan,
                 message, emotional_state, attempt_history, user_id, conversation_id,
@@ -2869,6 +2952,7 @@ class ALLMACore:
                 msg_l = (message or "").lower()
                 from allma_model.emotional_system.emotion_analysis import prompt_context, support_instruction
                 support_task = support_instruction(emotional_state)
+                formatted_support = bool(support_task and sentence_limit == 2 and contract is None)
                 memory_variant = getattr(self, '_memory_prompt_variant', 'attributed')
                 optional_context = {}
                 system_prompt = (system_instruction(memory_variant=memory_variant)
@@ -2915,7 +2999,11 @@ class ALLMACore:
                         system_prompt += ('\nI ricordi recuperati sono dichiarazioni attribuite all’utente, '
                                           'non verifiche indipendenti. Se non rispondono alla domanda '
                                           'o indicano più possibilità, riconosci il limite o chiedi un chiarimento.')
-                if support_task:
+                if formatted_support:
+                    system_prompt += ('\nRagiona internamente, poi rispondi con due frasi brevi. Nella prima accogli '
+                                      'le emozioni che la persona ha espresso. Nella seconda offri ascolto o un aiuto concreto. '
+                                      'Rivolgiti a lei con il tu. Evita diagnosi e certezze inventate.')
+                elif support_task:
                     system_prompt += "\nRispondi al messaggio, senza riscriverlo o continuarlo come se fossi lui.\n" + support_task
                 if relational['instruction']:
                     system_prompt += '\n' + relational['instruction']
@@ -2946,7 +3034,8 @@ class ALLMACore:
                                         for sentence in fact.answers[factual_target.language])
                     system_prompt += '\nRiscontro locale pertinente: ' + evidence
 
-                system_prompt += "\n" + reasoning_instruction(message)
+                if not formatted_support:
+                    system_prompt += "\n" + reasoning_instruction(message)
                 if word_limit is not None:
                     system_prompt += (f'\nLa risposta finale può contenere al massimo {word_limit} parole. '
                                       'Scrivi soltanto la risposta completa entro questo limite.')
@@ -3136,7 +3225,8 @@ class ALLMACore:
                 # --- PROMPT V8.4 SINGLE-PASS: COSTRUZIONE MANUALE (SI REASONING TAGS) ---
                 model_message = dialogue_task.model_request if dialogue_task is not None else turn_workspace.model_request()
                 scoped_chat_format = emoji_limit is not None and sentence_limit is not None and complexity_level != 'COMPLEX'
-                attributed_chat = dialogue_task is None and not turn_workspace.interrupted and scoped_chat_format
+                attributed_chat = (dialogue_task is None and not turn_workspace.interrupted
+                                   and (scoped_chat_format or formatted_support))
                 if attributed_chat:
                     # Preserve the report and format verbatim while making the
                     # speaker boundary explicit for small instruction models.
@@ -3187,6 +3277,10 @@ class ALLMACore:
                     if sentence_limit:
                         system_prompt += (f' Frasi: esattamente {sentence_limit}, senza preambolo. '
                                           'Rivolgiti alla persona. Se ha raccontato qualcosa che ha fatto, la sua azione resta sua.')
+                if numeric_json_key:
+                    system_prompt += ('\nUsa una sola chiave JSON, scritta esattamente '
+                                      + json.dumps(numeric_json_key, ensure_ascii=False)
+                                      + '. Il valore deve essere un numero. Lascia il procedimento nel ragionamento.')
                 thinking_prefix = '<think>\n'
                 full_prompt = (
                     f"<|im_start|>system\n{system_prompt}\n\n"
@@ -3235,7 +3329,7 @@ class ALLMACore:
                     from allma_model.utils.voice_response import voice_token_limit
                     current_max_tokens = voice_token_limit(current_max_tokens, complexity_level)
                 _, selected_thought_budget = diagnostic_budgets(context, message, complexity_level, current_max_tokens)
-                if current_max_tokens <= 256:
+                if current_max_tokens <= 256 and not formatted_support:
                     system_prompt += '\n' + brief_answer_instruction(message)
                 prepared_chat = None
                 native_sampling = None
@@ -3247,6 +3341,13 @@ class ALLMACore:
                                or bool(dialogue_task and getattr(dialogue_task, 'direct', True)))
                 direct_task = direct_task and not closure_comparison
                 working_chat = callable(getattr(type(self._llm), 'prepare_working_chat', None))
+                from allma_model.utils.prompt_budget import PROMPT_MARGIN, context_budget_allowed
+                controlled = ((context or {}).get('disable_answer_recall') is True
+                              and type((context or {}).get('benchmark_seed')) is int)
+                use_context_budget = (working_chat and not controlled and not voice_delivery and dialogue_task is None
+                                      and not direct_task and contract not in ('number', 'yes_no_it', 'yes_no_en')
+                                      and context_budget_allowed(metabolic_state,
+                                          android=getattr(self.system_monitor, 'is_android', False) is True))
                 omitted_context = ()
                 protect_latest = turn_workspace.purpose in (
                     'followup', 'elaboration', 'reciprocal', 'correction', 'confirmation', 'provide_details', 'reaction')
@@ -3256,15 +3357,28 @@ class ALLMACore:
                     required_system = system_prompt + '\n\nCONTEXT:\n' + condensed_context
                     messages = [{'role': 'system', 'content': required_system}] + native_history + [
                         {'role': 'user', 'content': model_message}]
-                    try:
-                        if working_chat:
-                            prepared_chat = self._llm.prepare_working_chat(messages, current_max_tokens,
-                                optional_context=optional_blocks, protect_latest=protect_latest, **native_mode)
-                            omitted_context = prepared_chat.omitted_context
-                        else:
-                            messages[0]['content'] += '\n' + legacy_optional
-                            prepared_chat = self._llm.prepare_chat(messages, current_max_tokens, **native_mode)
-                    except ContextWindowExceeded:
+                    # Preserve the current packing policy and the entire reasoning
+                    # allotment. If that reservation alone blocks a required prompt,
+                    # try again with a smaller answer reservation within the same window.
+                    budgets = [current_max_tokens]
+                    if use_context_budget:
+                        minimum = (selected_thought_budget if getattr(self._llm.binding, 'reasoning', True) else 0) + PROMPT_MARGIN
+                        if minimum < current_max_tokens:
+                            budgets.append(minimum)
+                    for reservation in budgets:
+                        try:
+                            if working_chat:
+                                prepared_chat = self._llm.prepare_working_chat(messages, reservation,
+                                    optional_context=optional_blocks, protect_latest=protect_latest, **native_mode)
+                                omitted_context = prepared_chat.omitted_context
+                            else:
+                                messages[0]['content'] += '\n' + legacy_optional
+                                prepared_chat = self._llm.prepare_chat(messages, reservation, **native_mode)
+                        except ContextWindowExceeded:
+                            continue
+                        current_max_tokens = reservation
+                        break
+                    if prepared_chat is None:
                         check_cancelled(cancel_event)
                         metadata = {
                             'is_valid': False, 'user_id': user_id, 'identity_policy': POLICY_VERSION,
@@ -3282,7 +3396,10 @@ class ALLMACore:
                     native_sampling = self._llm.binding.sampling()
 
                 if personal_view is not None:
-                    turn_decision['personal_context_in_prompt'] = bool(personal_context) and personal_context in full_prompt
+                    contains_context = getattr(getattr(self._llm, 'binding', None), 'contains_context', None)
+                    turn_decision['personal_context_in_prompt'] = bool(personal_context) and (
+                        contains_context(full_prompt, personal_context) if prepared_chat and callable(contains_context)
+                        else personal_context in full_prompt)
                     turn_decision['personal_context_policy_applied'] = True
 
                 if not prepared_chat and current_max_tokens <= 256:
@@ -3299,11 +3416,14 @@ class ALLMACore:
                 from allma_model.utils.answer_stream import AnswerStream
                 delivery_mode, delivery_reason = self.message_delivery.choose(user_id, message, voice=voice_delivery)
                 from allma_model.utils.output_contract import requested_contract, valid_contract, borrowed_user_experience, requested_sentence_count, valid_sentence_count, sentence_count
+                from allma_model.utils.output_contract import requested_layout
                 from allma_model.utils.reasoning_answer_review import reasoning_requirement
                 answer_contract = contract
+                answer_layout = requested_layout(message if not answer_contract else '')
                 reasoning_guard = reasoning_requirement(message)
-                required_complete = bool(answer_contract or sentence_limit is not None
-                                         or word_limit is not None or emoji_limit is not None)
+                fixed_output = bool(answer_contract or sentence_limit is not None
+                                    or word_limit is not None or emoji_limit is not None)
+                required_complete = fixed_output or bool(answer_layout)
                 if dialogue_task:
                     delivery_mode, delivery_reason = 'complete', 'task_completion_validation'
                 if continuity.responding_to_checkin:
@@ -3365,6 +3485,11 @@ class ALLMACore:
                 import asyncio
                 
                 from allma_model.utils.repetition_guard import repetition_start, requested_repetition
+                answer_shape = {'answer_sentence_limit': sentence_limit} if (
+                    formatted_support and prepared_chat and prepared_chat.reasoning
+                    and word_limit is None and emoji_limit is None) else {}
+                if use_context_budget:
+                    answer_shape['use_context_budget'] = True
                 # Funzione sync wrapper che verrà passata all'executor
                 def execute_llm_inference():
                     from allma_model.utils.prompt_budget import reasoning_budget
@@ -3392,7 +3517,8 @@ class ALLMACore:
                         repeat_last_n=anti_loop_last_n,
                         allow_repetition=requested_repetition(message),
                         seed=(context or {}).get('benchmark_seed'),
-                        answer_contract=answer_contract
+                        answer_contract=answer_contract,
+                        **answer_shape,
                     )
                 
                 # Lanciamolo nel cpu_pool e attendiamo il risultato in modo sincrono
@@ -3487,12 +3613,16 @@ class ALLMACore:
                 else:
                     response_text = str(generated_part) if generated_part is not None else ""
 
-                from allma_model.utils.dialogue_output import project_answer
                 from allma_model.utils.source_claims import unbacked_source_claim
 
                 def review_candidate(candidate, stopped, conflicting_facts=()):
                     projection = project_answer(candidate, message, continuity=continuity)
                     text = projection.text
+                    layout_valid = True
+                    if answer_layout and text and stopped == 'stop':
+                        text, layout_valid = answer_layout.render(text)
+                    contract_valid = (valid_numeric_json_field(text, numeric_json_key) if numeric_json_key is not None
+                                      else valid_contract(text, answer_contract))
                     fact_check = review_fact(factual_target, text) if factual_target else None
                     fact_state = fact_check['status'] if fact_check else None
                     checks = {
@@ -3511,7 +3641,7 @@ class ALLMACore:
                                     and dialogue_task.borrowed_state(text))),
                         'instruction_echo': (chat_signals.commentary(text)
                             or bool(dialogue_task and dialogue_task.output_issue(text))),
-                        'format_mismatch': bool(text) and (not valid_contract(text, answer_contract)
+                        'format_mismatch': bool(text) and (not contract_valid or not layout_valid
                             or not valid_sentence_count(text, sentence_limit)
                             or (emoji_limit is not None and emoji_count(text) != emoji_limit)
                             or (word_limit is not None and (word_count(text) > word_limit
@@ -3526,7 +3656,7 @@ class ALLMACore:
                         from allma_model.utils.contribution_review import novelty
                         checks['insufficient_progress'] = novelty(text,turn_workspace.previous)['status']=='no_demonstrated_progress'
                     issues = [key for key, failed in checks.items() if failed]
-                    issues.extend(reasoning_guard.issues(text, stopped, explicit_format=required_complete))
+                    issues.extend(reasoning_guard.issues(text, stopped, explicit_format=fixed_output))
                     return text, projection, issues, fact_check
 
                 pre_dialogue_answer = response_text
@@ -3542,6 +3672,35 @@ class ALLMACore:
                     references=reference_result['references'],
                     user_reports=[r['content'] for r in relevant_memories])
                 turn_review['reference_lookup'] = {key:reference_result.get(key) for key in ('status','network_used')}
+                numeric_result_verified = False
+                if (numeric_json and not pipeline_error and finish_reason == 'stop'
+                        and set(review_issues) <= {'format_mismatch'}):
+                    from allma_model.utils.quantity_semantics import verified_numeric_json
+                    if calculation := verified_numeric_json(numeric_json[1], numeric_json_key):
+                        rendered, proof = calculation
+                        text, projection, remaining, verified_facts = review_candidate(rendered, finish_reason, initial_conflicts)
+                        if not remaining:
+                            response_text, dialogue_projection, fact_check = text, projection, verified_facts
+                            review_issues = []
+                            numeric_result_verified = True
+                            turn_review.update(repair_status='verified_numeric_render', numeric_evidence=proof)
+                identity_excerpt = False
+                if (review_issues == ['identity_conflict'] and turn_workspace.independent
+                        and not required_complete and finish_reason not in ('length', 'max_tokens')
+                        and not response_text.lstrip().startswith(('*', '-', '#', '```', '>', '«', '"', '“'))):
+                    opening, *rest = re.split(r'(?<=[.!?])\s+', response_text, maxsplit=1)
+                    remainder = rest[0] if rest else ''
+                    if (identity_conflict(opening) and len(remainder.split()) >= 8
+                            and remainder.rstrip().endswith(('.', '!', '?', '。', '！', '？'))
+                            and not re.match(r'\s*(?:perciò|quindi|infatti|dunque|therefore|thus|so|por eso)\b',
+                                             remainder, re.I)):
+                        excerpt, projection, remaining, excerpt_facts = review_candidate(remainder, finish_reason)
+                        if not remaining:
+                            response_text, dialogue_projection, fact_check = excerpt, projection, excerpt_facts
+                            review_issues = []
+                            identity_excerpt = True
+                            turn_review.update(repair_status='identity_opening_removed', preview_replaced=answer_stream.emitted)
+                            delivery_mode, delivery_reason = 'complete', 'reviewed_excerpt'
                 from allma_model.utils.dialogue_reasoning import repair_admission
                 admission = repair_admission(review_issues, context, gen_elapsed, self.system_monitor)
                 if pipeline_error:
@@ -3563,7 +3722,7 @@ class ALLMACore:
                     turn_review['attempts'] = 2
                     self.brain_activity.emit('model', 'running')
                     try:
-                        repair_budget = min(current_max_tokens, 256)
+                        repair_budget = current_max_tokens if answer_layout else min(current_max_tokens, 256)
                         repair_context = condensed_context if working_chat else condensed_context + '\n' + legacy_optional
                         repair_messages = turn_workspace.repair_messages(system_prompt,
                             repair_context, native_history, ', '.join(review_issues),
@@ -3584,14 +3743,16 @@ class ALLMACore:
                                 + row['content'].replace('<|im_start|>', '').replace('<|im_end|>', '')
                                 + '<|im_end|>\n' for row in repair_messages) + '<|im_start|>assistant\n<think>\n'
                         options = dict(native_sampling or sampling_options(getattr(self._llm, 'model_path', None)))
-                        options.update(max_tokens=repair_budget, thought_budget=min(selected_thought_budget or 48, 64)
-                            if not repair_chat or repair_chat.reasoning else None,
+                        repair_thought = (selected_thought_budget if answer_layout else min(selected_thought_budget or 48, 64))
+                        options.update(max_tokens=repair_budget, thought_budget=repair_thought if not repair_chat or repair_chat.reasoning else None,
                             stop=list(repair_chat.stops) if repair_chat else ['<|im_end|>'],
                             native_prompt=repair_chat is not None, callback=None, request_id=repair_id,
                             conversation_id=conversation_id, prefix_hash=None, prefix_prompt=None,
                             repeat_penalty=1.10, repeat_last_n=128, cancel_event=cancel_event,
                             allow_repetition=requested_repetition(message),
                             seed=(context or {}).get('benchmark_seed'), answer_contract=answer_contract)
+                        if answer_layout and use_context_budget and repair_chat is not None:
+                            options['use_context_budget'] = True
                         revised = self.cpu_pool.submit(lambda: self._llm.generate(prompt=repair_prompt, **options)).result()
                         check_cancelled(cancel_event)
                         revised_meta = self._llm.get_generation_meta(repair_id) if hasattr(self._llm, 'get_generation_meta') else {}
@@ -3637,6 +3798,10 @@ class ALLMACore:
                         turn_review['repair_ms'] = (time.perf_counter() - repair_started) * 1000
                         self.brain_activity.emit('model', 'completed' if not review_issues else 'failed')
                 # Audit the final candidate, not a draft that was replaced.
+                if answer_layout:
+                    turn_review['answer_layout'] = {'ordered_sections': len(answer_layout.labels),
+                        'closing_line_requested': bool(answer_layout.closing_line),
+                        'rendered': response_text != dialogue_projection.text and 'format_mismatch' not in review_issues}
                 turn_review['contribution'] = novelty(response_text,turn_workspace.previous)
                 turn_review['support'] = support_review(response_text,
                     references=reference_result['references'],
@@ -3758,16 +3923,19 @@ class ALLMACore:
                                              'output_guard': {'reason': identity_failure}}
                 response.metadata = dict(getattr(response, 'metadata', None) or {})
                 response.metadata['turn_review'] = turn_review
+                if numeric_result_verified and response.is_valid:
+                    response.metadata.update(source='verified_calculation', knowledge_verified=True)
                 if not response.is_valid and not response.content:
                     response.metadata['delivery_state'] = 'unresolved'
                 response.metadata['dialogue_state'] = continuity.state()
                 repeated_count, _ = continuity.repeated_fragments(response.content)
                 response.metadata['dialogue_output'] = {**dialogue_projection.audit(),
                     'repeated_fragments': repeated_count, 'confirmation_requested': continuity.confirmation}
-                if (dialogue_projection.removed and response.is_valid
+                if ((dialogue_projection.removed or identity_excerpt) and response.is_valid
                         and response.metadata.get('source', 'model_generated') == 'model_generated'):
                     response.metadata['source'] = 'model_excerpt'
-                    response.metadata['recovery'] = {'reason': dialogue_projection.reason, 'model_answer_valid': False,
+                    response.metadata['recovery'] = {'reason': 'identity_opening_removed' if identity_excerpt else dialogue_projection.reason,
+                        'model_answer_valid': False,
                         'evidence': list(dialogue_projection.removed)}
                 response.metadata['generation'] = dict(lg) if isinstance(lg, dict) else {}
                 response.metadata['generation']['request_id'] = gen_id
@@ -3790,6 +3958,7 @@ class ALLMACore:
                             'prompt_limit': prepared_chat.prompt_limit,
                             'omitted_context': list(omitted_context),
                             'protected_recent_exchange': protect_latest and bool(native_history),
+                            'estimated_tokens': getattr(self._llm, 'estimated_context_fit', False) is True,
                         }
                         if 'volition_style' in optional_context:
                             expression['volition_guidance_received'] = 'volition_style' not in omitted_context
@@ -3895,7 +4064,8 @@ class ALLMACore:
                 metadata={
                     **(getattr(response, "metadata", None) or {}),
                     "recall_key": recall_key,
-                    "identity_policy": POLICY_VERSION, "source": response.metadata.get('source', 'model_generated'), "knowledge_verified": False,
+                    "identity_policy": POLICY_VERSION, "source": response.metadata.get('source', 'model_generated'),
+                    "knowledge_verified": response.metadata.get('knowledge_verified') is True,
                     "emotion_value": emotion_value,
                     "emotion_intensity": float(getattr(emotional_state, "intensity", 0.0) or 0.0),
                     "emotion_analysis": emotional_state.to_dict(),
@@ -3974,7 +4144,7 @@ class ALLMACore:
                     **processed_response.metadata,
                     'generation': dict(processed_response.metadata.get('generation') or {}),
                     'is_valid': processed_response.is_valid, 'recall_key': recall_key,
-                    'identity_policy': POLICY_VERSION, 'source': processed_response.metadata['source'], 'knowledge_verified': False,
+                    'identity_policy': POLICY_VERSION, 'source': processed_response.metadata['source'],
                     'emotion': emotion_value,
                     'topics': [topic],
                     'timestamp': datetime.now().isoformat(),
@@ -5075,13 +5245,25 @@ class ALLMACore:
              logging.info("✅ UI Output Callback Registered (Logger fallback).")
 
     # --- PHASE 15: PROACTIVE AGENCY (Trigger) ---
+    def preload_decider(self):
+        def allowed():
+            return (self._foreground and self._llm_ready
+                    and not self._shutdown_event.is_set())
+
+        if (self.mobile_mode and getattr(self, '_llm_ready', False)
+                and not self._user_active.is_set() and not getattr(self, '_benchmark_active', False)):
+            self.decision_runtime.preload(allowed)
+
     def set_foreground(self, active):
         self._foreground = bool(active)
-        if not active:
+        if active:
+            self.preload_decider()
+        else:
             self._proactive_cancel.set()
             runtime = getattr(self, 'decision_runtime', None)
             if runtime is not None:
-                threading.Thread(target=runtime.release, daemon=True, name='DeciderPauseRelease').start()
+                threading.Thread(target=runtime.release, kwargs={'when': lambda: not self._foreground},
+                                 daemon=True, name='DeciderPauseRelease').start()
 
     def check_proactive_trigger(self, stream_callback=None):
         from allma_model.utils.proactive_runtime import check_initiative

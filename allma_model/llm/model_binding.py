@@ -1,9 +1,15 @@
 """Native GGUF dialogue contract; independent of ALLMA identity and memory."""
 from dataclasses import dataclass
 from pathlib import Path
+import logging
 import re
 from datetime import datetime
+from jinja2 import nodes
+from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+from allma_model.utils.generation_control import check_cancelled
+from allma_model.utils.prompt_budget import PROMPT_MARGIN
 
 from .model_catalog import MODELS
 
@@ -16,8 +22,18 @@ class ContextWindowExceeded(ValueError):
     """The current request and mandatory instructions cannot fit together."""
 
 
-def saved_model_selection(directory,preference_path):
-    """Resolve a portable filename locally, without downloads or silent fallback."""
+class _GenerationBlock(Extension):
+    """Render assistant spans in GGUF templates without building token masks."""
+
+    tags = {'generation'}
+
+    def parse(self, parser):
+        lineno = next(parser.stream).lineno
+        body = parser.parse_statements(('name:endgeneration',), drop_needle=True)
+        return nodes.Scope(body).set_lineno(lineno)
+
+
+def read_model_preference(preference_path):
     import json
     from allma_model.utils.operational_preferences import validate_model_preference,MAX_BYTES
     path=Path(preference_path)
@@ -28,6 +44,15 @@ def saved_model_selection(directory,preference_path):
             data=validate_model_preference(json.loads(path.read_text()))
         except (OSError,ValueError,TypeError) as error:
             raise ModelSelectionRequired('La scelta salvata richiede verifica. Scegli un modello nelle Impostazioni.') from error
+    return data
+
+
+def saved_model_selection(directory,preference_path, *, include_backend=False):
+    """Resolve a portable filename locally, without downloads or silent fallback."""
+    data = read_model_preference(preference_path)
+    if data.get('enabled') is False:
+        selection = (None, data.get('reasoning'))
+        return (*selection, data.get('backend')) if include_backend else selection
     try:
         preferred = data.get('model_name')
         default = MODELS['qwen35_2b']['filename']
@@ -36,14 +61,23 @@ def saved_model_selection(directory,preference_path):
         selected=select_model(directory,preferred)
     except ValueError as error:
         raise ModelSelectionRequired('Il modello scelto non è disponibile qui. Scegli o scarica un modello nelle Impostazioni.') from error
-    return selected,data.get('reasoning')
+    info = next((entry for entry in MODELS.values() if entry['filename'] == selected.name), {})
+    if not info.get('engine_supported', True):
+        from .inference import engine_requirement
+        if reason := engine_requirement(info):
+            raise ModelSelectionRequired(reason)
+    selection = (selected, data.get('reasoning'))
+    return (*selection, data.get('backend')) if include_backend else selection
 
 
 def select_model(directory, preferred=None):
     root = Path(directory).resolve()
     if preferred is not None:
-        if Path(preferred).name != preferred or not preferred.endswith('.gguf'):
-            raise ValueError('Select a GGUF filename inside the models directory')
+        from .model_catalog import model_info
+        supported_file = preferred.endswith('.gguf') or (
+            preferred.endswith('.litertlm') and (model_info(preferred) or {}).get('engine') == 'litert-lm')
+        if Path(preferred).name != preferred or not supported_file:
+            raise ValueError('Select a supported model inside the models directory')
         path = (root/preferred).resolve()
         if path.parent != root or not path.is_file():
             raise ValueError('Selected model is unavailable')
@@ -80,7 +114,9 @@ class ModelBinding:
         self.extra_stops = ()
         self.bos, self.eos = bos, eos
         self.template_source = template
-        self.template = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True).from_string(template)
+        self.template = ImmutableSandboxedEnvironment(
+            trim_blocks=True, lstrip_blocks=True, extensions=[_GenerationBlock],
+        ).from_string(template)
 
     @classmethod
     def from_native(cls, llm, context_size, reasoning=None):
@@ -101,6 +137,9 @@ class ModelBinding:
         if self.architecture in {'qwen3', 'qwen3moe', 'qwen35', 'qwen35moe'}:
             return dict(temperature=.6, top_p=.95, top_k=20, min_p=0.)
         return dict(temperature=.4, top_p=.9)
+
+    def contains_context(self, prompt, context):
+        return context in prompt
 
     def prepare(self, messages, tokenize, budget, reasoning=True, *, optional_context=(), protect_latest=False):
         turns = [dict(m) for m in messages]
@@ -123,7 +162,7 @@ class ModelBinding:
         # as a distinct preamble in the first user turn rather than dropping it.
         enabled = self.reasoning and reasoning
         removed = 0
-        limit = self.context_size - budget - 32
+        limit = self.context_size - budget - PROMPT_MARGIN
         if limit <= 0:
             raise ValueError('Completion budget exceeds native context')
         def fail(message):
@@ -177,13 +216,130 @@ def legacy_messages(prompt):
     return [{'role':m[1], 'content':m[2]} for m in matches]
 
 
+class _StreamingDetokenizer:
+    """Reuse decoded bytes for llama-cpp-python's growing completion list."""
+
+    def __init__(self, detokenize, bos, prompt_length):
+        self.detokenize = detokenize
+        self.bos = bos
+        self.prompt_length = prompt_length
+        self.tokens = None
+        self.count = 0
+        self.saved_tokens = 0
+        self.decoded = bytearray()
+
+    def __call__(self, tokens, prev_tokens=None, special=False):
+        # The default native tokenizer ignores prev_tokens. The binding passes
+        # the same append-only list for full-text stop/UTF-8 checks and new
+        # lists for the smaller per-fragment detokenization calls.
+        if (special or not isinstance(tokens, list) or not tokens or tokens[0] == self.bos
+                or prev_tokens is None or len(prev_tokens) != self.prompt_length):
+            return self.detokenize(tokens, prev_tokens=prev_tokens, special=special)
+        if (self.tokens is not tokens or len(tokens) < self.count
+                or (len(tokens) > self.count and tokens[self.count] == self.bos)):
+            self.decoded[:] = self.detokenize(tokens, prev_tokens=prev_tokens)
+            self.tokens = tokens
+        else:
+            self.saved_tokens += self.count
+            # A suffix beginning with BOS needs the original leading-space
+            # behavior on the entire list, handled above.
+            if len(tokens) > self.count:
+                self.decoded.extend(self.detokenize(tokens[self.count:], prev_tokens=prev_tokens))
+        self.count = len(tokens)
+        return bytes(self.decoded)
+
+
 class NativeCompletion:
     """Use template-provided special tokens once, as native chat handlers do."""
-    def __init__(self, llm):
+    def __init__(self, llm, *, fresh_context=False, cancel_event=None):
         self.llm = llm
+        self.fresh_context = fresh_context
+        self.cancel_event = cancel_event
+        self._started = False
+        self.reused_tokens = 0
+        self.detokenization_tokens_saved = 0
 
     def tokenize(self, data):
         return self.llm.tokenize(data, add_bos=False, special=True)
 
+    def _finite_last_logits(self):
+        import numpy as np
+        from llama_cpp import llama_cpp
+
+        scores = llama_cpp.llama_get_logits_ith(self.llm.ctx, -1)
+        return bool(scores and np.isfinite(np.ctypeslib.as_array(scores, shape=(self.llm.n_vocab(),))).all())
+
+    def _extend_opencl_prefix(self, tokens):
+        cached = self.llm.n_tokens
+        if type(cached) is not int:
+            return 0
+        remaining = len(tokens) - cached
+        # A long prefix must offset the cost of individual GPU decodes.
+        if not (1 <= remaining <= 8 and cached >= 12 * remaining):
+            return 0
+        if self.llm._requires_eval or list(self.llm.input_ids[:cached]) != tokens[:cached]:
+            return 0
+
+        # b11960 OpenCL can produce NaNs when a multi-token batch extends
+        # live state. Append one token at a time and verify it before sampling.
+        try:
+            self._eval_opencl_tail(tokens[cached:])
+        except (ArithmeticError, RuntimeError, ValueError, ImportError, AttributeError) as error:
+            logging.warning('[OpenCL] Continuation failed, rebuilding prompt: %s', type(error).__name__)
+            return 0
+        return cached
+
+    def _eval_opencl_tail(self, tokens):
+        for token in tokens:
+            check_cancelled(self.cancel_event)
+            self.llm.eval([token])
+            if not self._finite_last_logits():
+                raise FloatingPointError('OpenCL returned non-finite logits')
+
+    def _reset_opencl_context(self, tokens):
+        self.llm.reset()
+        self.llm._ctx.kv_cache_clear()
+        batch = self.llm.context_params.n_ubatch
+        if type(batch) is int and 0 < batch < len(tokens):
+            tail = len(tokens) % batch
+            if 2 <= tail <= 4:
+                # A full prompt can also end in a vulnerable physical batch.
+                check_cancelled(self.cancel_event)
+                self.llm.eval(tokens[:-tail])
+                self._eval_opencl_tail(tokens[-tail:])
+
+    def _stream_with_incremental_detokenization(self, output, prompt_length):
+        # The inference lock in MobileGemmaWrapper spans the whole generator.
+        # Keep the binding's sampling, stopping and UTF-8 handling intact.
+        native = self.llm
+        decoder = _StreamingDetokenizer(native.detokenize, native.token_bos(), prompt_length)
+        native.detokenize = decoder
+        try:
+            yield from output
+        finally:
+            del native.detokenize
+            self.detokenization_tokens_saved += decoder.saved_tokens
+
     def __call__(self, prompt, **options):
-        return self.llm(self.tokenize(prompt.encode('utf-8')), **options)
+        tokens = self.tokenize(prompt.encode('utf-8')) if isinstance(prompt, str) else prompt
+        if self.fresh_context:
+            # Each turn starts fresh. Only an exact in-turn prefix can be extended.
+            self.reused_tokens = self._extend_opencl_prefix(tokens) if self._started else 0
+            self._started = True
+            if not self.reused_tokens:
+                self._reset_opencl_context(tokens)
+        check_cancelled(self.cancel_event)
+        output = self.llm(tokens, **options)
+        if (self.fresh_context and options.get('stream') and not options.get('echo')
+                and options.get('suffix') is None and options.get('logprobs') is None
+                and type(self.llm).__module__ == 'llama_cpp.llama'
+                and 'detokenize' not in vars(self.llm)):
+            try:
+                from llama_cpp import Llama
+                from llama_cpp.llama_tokenizer import LlamaTokenizer
+            except ImportError:
+                pass
+            else:
+                if type(self.llm) is Llama and type(self.llm.tokenizer_) is LlamaTokenizer:
+                    return self._stream_with_incremental_detokenization(output, len(tokens))
+        return output

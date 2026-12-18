@@ -8,15 +8,20 @@ NOTIFICATION_EVENTS=frozenset(('message','dream','model','test'))
 
 def validate_model_preference(data):
     if (not isinstance(data,dict) or type(data.get('version')) is not int
-            or data['version']!=1 or not set(data)<= {'version','model_name','reasoning'}):
+            or data['version']!=1 or not set(data)<= {'version','model_name','reasoning','backend','enabled'}):
         raise ValueError('Preferenza del modello non supportata')
+    if type(data.get('enabled', True)) is not bool:
+        raise ValueError('Modalità del modello non valida')
     name=data.get('model_name')
-    if (not isinstance(name,str) or not name.endswith('.gguf') or len(name)>255
-            or name in ('.gguf','..gguf') or any(c in name for c in ('/','\\',':'))
+    if not (name is None and data.get('enabled') is False) and (
+            not isinstance(name,str) or not name.endswith(('.gguf', '.litertlm')) or len(name)>255
+            or name in ('.gguf','..gguf','.litertlm','..litertlm') or any(c in name for c in ('/','\\',':'))
             or any(ord(c)<32 for c in name)):
         raise ValueError('Nome del modello non valido')
     if data.get('reasoning') is not None and type(data['reasoning']) is not bool:
         raise ValueError('Preferenza di ragionamento non valida')
+    if data.get('backend', 'auto') not in ('auto', 'cpu'):
+        raise ValueError('Preferenza di backend non valida')
     return data
 
 

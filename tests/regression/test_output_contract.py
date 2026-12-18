@@ -43,6 +43,35 @@ def test_output_validation_never_rewrites(text,kind,valid):
     assert valid_contract(text,kind) is valid
 
 
+def test_requested_numbered_layout_uses_headings_and_moves_only_the_literal_line():
+    from allma_model.utils.output_contract import requested_layout
+
+    layout = requested_layout('Numera i tre passaggi in questo ordine: rilievo, revisione e consegna. '
+                              'Dopo il terzo passaggio chiudi con la riga «Fine lavori».')
+    original = ('Fine lavori\n\n1. **Rilievo**\n   Misura la stanza.\n\n'
+                'Verifica: Completa la revisione con una prova.\n\nConsegna: Invia il documento.')
+    expected = ('1. **Rilievo**\n   Misura la stanza.\n\n'
+                '2. Revisione: Completa la revisione con una prova.\n\n'
+                '3. Consegna: Invia il documento.\n\nFine lavori')
+    assert layout.render(original) == (expected, True)
+    assert layout.render(expected) == (expected, True)
+    missing = 'Rilievo: Misura la stanza.\n\nConsegna: Invia il documento.'
+    assert layout.render(missing) == (missing, False)
+    unrelated = original.replace('Completa la revisione con una prova', 'Apri la finestra')
+    assert layout.render(unrelated) == (unrelated, False)
+
+
+def test_literal_layout_ignores_quoted_commands_and_keeps_code_intact():
+    from allma_model.utils.output_contract import requested_layout
+
+    assert not requested_layout('Traduci «Chiudi con la riga `Fine`».')
+    assert not requested_layout('Non chiudere con la riga «Fine».')
+    layout = requested_layout('Show the example. End with the line "Finished".')
+    code = '```text\nFinished\n```'
+    assert layout.render(code) == (code + '\n\nFinished', True)
+    assert layout.render(code[:-3]) == (code[:-3], False)
+
+
 def test_user_experience_is_not_an_assistant_biography():
     request='Sono felice per il nuovo lavoro e preoccupata per il primo giorno.'
     assert borrowed_user_experience('Sono felice per il nuovo lavoro e preoccupata.',request)
@@ -64,6 +93,36 @@ def test_grammar_only_applies_to_answer_and_thought_still_runs():
     assert 'grammar' not in calls[0]
     assert calls[1]['grammar'] is grammar
     assert result['budget_meta']['reasoning_tokens'] > 0
+
+
+def test_bounded_support_stops_after_the_requested_answer_not_the_thought():
+    from allma_model.utils.generation_budget import bounded_completion
+    calls = []
+
+    def generate(prompt, **kwargs):
+        calls.append(kwargs)
+        pieces = (['Valuto una premessa. Verifico la seconda. Confronto le due.'] if len(calls) == 1 else
+                  ['Hai motivo di essere contenta. ', 'Un esempio concreto può aiutarti. ', 'Aggiungo ', 'altro.'])
+        for piece in pieces:
+            yield {'choices': [{'text': piece, 'finish_reason': None}]}
+
+    llm = Mock(side_effect=generate)
+    llm.tokenize.side_effect = lambda text: text.split()
+    fragments = []
+    result = bounded_completion(llm, 'Contesto <think>', {'max_tokens': 160}, 64,
+                                callback=fragments.append, answer_sentence_limit=2)
+    assert [call['max_tokens'] for call in calls] == [64, 96]
+    assert 'Confronto le due.' in result['choices'][0]['text']
+    assert result['choices'][0]['text'].endswith('Un esempio concreto può aiutarti.')
+    assert result['choices'][0]['finish_reason'] == 'stop'
+    assert 'Aggiungo' not in ''.join(fragments)
+
+
+def test_support_sentence_boundary_respects_abbreviations_and_literals():
+    from allma_model.utils.output_contract import complete_sentence_prefix
+    assert complete_sentence_prefix('È chiaro. Parla con il dott. Rossi.', 2) is None
+    assert complete_sentence_prefix('Prova `v1. 2`. Il costo è 3.2 euro. Aggiungo', 2) == (
+        'Prova `v1. 2`. Il costo è 3.2 euro.')
 
 
 def test_brief_contract_budget_preserves_complex_reasoning():

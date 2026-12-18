@@ -16,6 +16,28 @@ def test_qwen35_native_binding_keeps_reasoning_independent_of_filename():
     assert b.prepare(messages, lambda d:d.split(), 64, reasoning=False).prompt.endswith('</think>\n\n')
 
 
+def test_gguf_generation_block_preserves_assistant_history_and_thinking_mode():
+    template = (
+        '{% for m in messages %}<|im_start|>{{ m.role }}\n'
+        '{% if m.role == "assistant" %}{% generation %}{{ m.content }}<|im_end|>{% endgeneration %}'
+        '{% else %}{{ m.content }}<|im_end|>{% endif %}\n{% endfor %}'
+        '<|im_start|>assistant\n{% if enable_thinking %}<think>{% else %}<think></think>{% endif %}'
+    )
+    model = ModelBinding({'general.architecture': 'lfm3', 'tokenizer.chat_template': template},
+                         eos='<|im_end|>', reasoning=True)
+    messages = [
+        {'role': 'user', 'content': 'Colore?'},
+        {'role': 'assistant', 'content': 'Blu.'},
+        {'role': 'user', 'content': 'E la forma?'},
+    ]
+
+    for reasoning, suffix in [(True, '<think>'), (False, '<think></think>')]:
+        turn = model.prepare(messages, bytes.split, 64, reasoning=reasoning)
+        assert '<|im_start|>assistant\nBlu.<|im_end|>' in turn.prompt
+        assert turn.prompt.endswith('<|im_start|>assistant\n' + suffix)
+        assert turn.stops == ('<|im_end|>',)
+
+
 def binding(arch='llama', **kwargs):
     return ModelBinding({'general.architecture':arch,'tokenizer.chat_template':TEMPLATE},'<B>','<E>',**kwargs)
 
@@ -129,6 +151,152 @@ def test_native_wrapper_does_not_use_chatml_trimming_for_other_templates():
     assert w.generate('[user]Domanda[assistant]',max_tokens=20,native_prompt=True)=='Risposta nativa.'
     assert llm.call_args.args[0]==[1,2]
     assert w.last_generation['prompt_tokens']==2
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'opencl'])
+def test_bounded_opencl_completion_rebuilds_context_before_each_stage(backend):
+    from threading import Lock
+    from unittest.mock import call
+    from allma_model.llm.mobile_gemma_wrapper import MobileGemmaWrapper
+
+    wrapper = MobileGemmaWrapper.__new__(MobileGemmaWrapper)
+    wrapper.inference_lock = Lock()
+    wrapper.n_ctx = 128
+    wrapper.backend_info = {'kind': backend}
+    llm = wrapper.llm = Mock()
+    llm.tokenize.side_effect = lambda data, **_: data.split()
+    llm.side_effect = [
+        iter([{'choices': [{'text': 'Verifico', 'finish_reason': 'length'}]}]),
+        iter([{'choices': [{'text': 'Risposta.', 'finish_reason': 'stop'}]}]),
+    ]
+
+    answer = wrapper.generate('Domanda <think>', max_tokens=20, thought_budget=4, native_prompt=True)
+
+    assert answer.strip() == 'Risposta.'
+    assert llm.call_args_list[-1].args[0] == [b'Domanda', b'<think>Verifico', b'</think>']
+    native_calls = [entry for entry in llm.mock_calls if entry[0] in ('reset', '_ctx.kv_cache_clear', '')]
+    expected = [call.reset(), call._ctx.kv_cache_clear()] if backend == 'opencl' else []
+    first, second = llm.call_args_list
+    assert native_calls == [*expected, first, *expected, second]
+
+
+@pytest.mark.parametrize('case', ['extension', 'different_prefix', 'invalid_logits', 'new_turn'])
+def test_opencl_reuses_only_verified_tokens_in_the_same_turn(case, monkeypatch):
+    from unittest.mock import call
+
+    prefix = list(range(128))
+    suffix = [200, 201, 202]
+    llm = Mock()
+    llm.n_tokens = len(prefix)
+    llm.input_ids = prefix.copy()
+    llm._requires_eval = False
+    llm.tokenize.side_effect = [prefix, prefix + suffix]
+    native = NativeCompletion(llm, fresh_context=True)
+    native('ragionamento')
+    llm.reset.assert_called_once()
+    llm._ctx.kv_cache_clear.assert_called_once()
+    llm.reset_mock()
+
+    if case == 'different_prefix':
+        llm.input_ids[-1] = -1
+    if case == 'new_turn':
+        native = NativeCompletion(llm, fresh_context=True)
+    check = Mock(return_value=case != 'invalid_logits')
+    monkeypatch.setattr(native, '_finite_last_logits', check)
+    native('risposta')
+
+    if case == 'extension':
+        llm.eval.assert_has_calls([call([token]) for token in suffix])
+        assert check.call_count == len(suffix)
+        assert native.reused_tokens == len(prefix)
+        llm.reset.assert_not_called()
+        llm._ctx.kv_cache_clear.assert_not_called()
+    else:
+        if case == 'invalid_logits':
+            llm.eval.assert_called_once_with([suffix[0]])
+        else:
+            llm.eval.assert_not_called()
+        assert native.reused_tokens == 0
+        llm.reset.assert_called_once()
+        llm._ctx.kv_cache_clear.assert_called_once()
+    llm.assert_called_once_with(prefix + suffix)
+
+
+@pytest.mark.parametrize('finite', [True, False])
+def test_opencl_full_prompt_splits_a_small_physical_tail(finite, monkeypatch):
+    from unittest.mock import call
+
+    tokens = list(range(132))
+    llm = Mock()
+    llm.context_params.n_ubatch = 64
+    llm.tokenize.return_value = tokens
+    complete = NativeCompletion(llm, fresh_context=True)
+    monkeypatch.setattr(complete, '_finite_last_logits', lambda: finite)
+
+    if finite:
+        complete('prompt')
+        llm.eval.assert_has_calls([call(tokens[:-4]), *[call([token]) for token in tokens[-4:]]])
+        llm.assert_called_once_with(tokens)
+    else:
+        with pytest.raises(FloatingPointError, match='non-finite logits'):
+            complete('prompt')
+        llm.eval.assert_has_calls([call(tokens[:-4]), call([tokens[-4]])])
+        llm.assert_not_called()
+
+
+def test_streaming_detokenizer_reuses_prefix_without_changing_bytes():
+    from allma_model.llm.model_binding import _StreamingDetokenizer
+
+    pieces = {0: b'', 1: b' caf', 2: b'\xc3', 3: b'\xa8', 4: b'</', 5: b'think>'}
+    native_lengths = []
+
+    def native(tokens, prev_tokens=None, special=False):
+        value = b''.join(pieces[token] for token in tokens)
+        if tokens and tokens[0] == 0 and value.startswith(b' '):
+            return value[1:]
+        return value
+
+    def original(tokens, prev_tokens=None, special=False):
+        if not special and tokens[:1] != [0]:
+            native_lengths.append(len(tokens))
+        return native(tokens, prev_tokens, special)
+
+    prompt = [7, 8, 9]
+    decode = _StreamingDetokenizer(original, 0, len(prompt))
+    for sequence in ([1, 2, 3, 4, 5], [0, 1, 2, 3], [1, 0, 1]):
+        growing = []
+        for token in sequence:
+            growing.append(token)
+            assert decode(growing, prompt) == native(growing)
+            assert decode([token], prompt + [7]) == native([token])
+        assert decode(growing, prompt, special=True) == native(growing)
+    assert decode.saved_tokens > 10
+    assert max(native_lengths) <= 2
+
+
+def test_incremental_opencl_stream_restores_decoder_after_close():
+    class Binding:
+        def detokenize(self, tokens, prev_tokens=None, special=False):
+            return bytes(tokens)
+
+        def token_bos(self):
+            return 0
+
+    binding = Binding()
+    completion = NativeCompletion(binding, fresh_context=True)
+
+    def chunks():
+        generated = [65]
+        assert binding.detokenize(generated, [11]) == b'A'
+        generated.append(66)
+        yield binding.detokenize(generated, [11])
+
+    stream = completion._stream_with_incremental_detokenization(chunks(), 1)
+    assert next(stream) == b'AB'
+    assert 'detokenize' in vars(binding)
+    stream.close()
+    assert 'detokenize' not in vars(binding)
+    assert completion.detokenization_tokens_saved == 1
 
 
 def test_gemma_consecutive_user_messages_preserve_current_request_and_identity():

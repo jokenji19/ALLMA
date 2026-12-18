@@ -15,6 +15,7 @@ _PROPERTIES = {
     'quantity_total': 'quantity', 'quantity_subset': 'quantity', 'quantity_add': 'quantity',
     'quantity_subtract': 'quantity', 'quantity_unchanged': 'quantity',
     'quantity_rate': 'quantity', 'unit_conversion': 'quantity',
+    'percent_add': 'quantity', 'percent_subtract': 'quantity', 'percentage_base': 'quantity',
 }
 
 
@@ -30,7 +31,7 @@ def _json_value(value):
 class Relation:
     kind: str
     subject: str
-    value: str | bool | Fraction | tuple[str, str] | tuple[Fraction, Fraction]
+    value: str | bool | Fraction | tuple[str, str] | tuple[Fraction, Fraction] | None
     text: str
     source: str = ''
     revision: int = 0

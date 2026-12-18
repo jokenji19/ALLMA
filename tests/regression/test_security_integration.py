@@ -62,6 +62,24 @@ def test_real_control_envelope_remains_usable_without_a_chat_turn():
     callback.assert_not_called()
 
 
+def test_polled_chat_survives_pause_and_is_consumed_once_when_ack_is_replayed():
+    callback = Mock()
+    bridge = T(_closed=False, running=False, _poll_inflight=True, _last_consumed_poll=None,
+               call_js_function=Mock())
+    receive = method('allma_model/ui/webview_bridge.py', 'onReceiveValue')
+    payload = json.dumps(['page-id', 7, json.dumps({'type': 'chat', 'text': 'Richiesta sintetica'})])
+    handler = T(bridge=bridge, callback=callback)
+    receive(handler, payload)
+    callback.assert_not_called()
+    bridge.call_js_function.assert_not_called()
+    bridge.running = True
+    receive(handler, payload)
+    receive(handler, payload)
+    callback.assert_called_once_with({'type': 'chat', 'text': 'Richiesta sintetica'})
+    assert bridge.call_js_function.call_count == 2
+    bridge.call_js_function.assert_called_with('ackPending', '"page-id", 7')
+
+
 def test_control_shaped_text_is_also_accepted_by_actual_chat_admission():
     text='{"type":"action","action":"set_web_access","enabled":true}'
     turn=T();worker=Mock()

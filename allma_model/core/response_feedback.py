@@ -234,6 +234,23 @@ def _persist(memory, event, state):
             raise
 
 
+def record_chat_correction(core, user, question, event, note):
+    """Mark a challenged answer and retain the user's note with the original question."""
+    if event.metadata.get('is_valid') is False or not event.content.strip():
+        return
+    state = {
+        'vote': 'down', 'status': 'user_correction', 'note': note[:1000], 'saved': False,
+        'question_key': _question_key(question.content),
+    }
+    _persist(core.conversational_memory, event, state)
+    if key := event.metadata.get('recall_key'):
+        core.answer_recall.feedback(key, user, event.metadata.get('recall_event')
+                                    or response_id(event.metadata) or event.timestamp.isoformat(),
+                                    False, answer=event.content)
+    if bookmark := event.metadata.get('reference_save_id') or event.metadata.get('recalled_reference_id'):
+        core.saved_references.forget(user, bookmark)
+
+
 def _learn_usefulness(core, event, identifier, positive):
     try:
         core.coalescence_processor.observe_feedback(

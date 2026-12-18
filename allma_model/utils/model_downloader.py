@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 
@@ -38,12 +39,23 @@ class ModelDownloader:
 
     def check_models_missing(self):
         # This method is deliberately read-only, including unknown/custom models.
+        if platform == 'android':
+            from pathlib import Path
+            from allma_model.llm.model_binding import read_model_preference, ModelSelectionRequired
+            try:
+                choice = read_model_preference(Path(self.models_dir).parent / 'allma_state' / 'model_binding.json')
+                if choice.get('enabled') is False:
+                    return []
+            except ModelSelectionRequired:
+                pass
         missing = [key for key, info in self.models.items()
                    if info.get('required', True)
                    if not self._valid(os.path.join(self.models_dir, info['filename']), info)]
         if missing == ['qwen35_2b']:
             from allma_model.llm.model_catalog import LEGACY_QWEN3
-            alternatives = [info for info in self.models.values() if not info.get('required', True)]
+            from allma_model.llm.inference import engine_requirement
+            alternatives = [info for info in self.models.values()
+                            if not info.get('required', True) and not engine_requirement(info)]
             if any(self._valid(os.path.join(self.models_dir, info['filename']), info)
                    for info in (*alternatives, LEGACY_QWEN3)):
                 return []
@@ -57,13 +69,13 @@ class ModelDownloader:
                  for suffix in ('', '.part')}
         return [name for name in os.listdir(self.models_dir) if name not in known]
 
-    def download_model(self, model_key, progress_callback=None):
+    def download_model(self, model_key, progress_callback=None, *, stop=None):
         info = self.models.get(model_key)
         if info is None:
             return False, f'Modello sconosciuto: {model_key}'
-        return self.download_asset(info, progress_callback)
+        return self.download_asset(info, progress_callback, stop=stop)
 
-    def download_asset(self, info, progress_callback=None):
+    def download_asset(self, info, progress_callback=None, *, stop=None):
         """Use the verified transfer for companion weights outside the model catalog."""
         filename = info['filename']
         if (os.path.basename(filename) != filename or filename in ('', '.', '..')
@@ -76,14 +88,14 @@ class ModelDownloader:
         if not lock.acquire(blocking=False):
             return False, 'Download già in corso per questo modello'
         try:
-            return self._download_locked(path, info, progress_callback)
+            return self._download_locked(path, info, progress_callback, stop)
         except (OSError, requests.RequestException, ValueError) as exc:
             self.logger.warning('Download non riuscito: %s', exc)
             return False, str(exc)
         finally:
             lock.release()
 
-    def _download_locked(self, path, info, progress_callback):
+    def _download_locked(self, path, info, progress_callback, stop=None):
         os.makedirs(self.models_dir, exist_ok=True)
         if self._valid(path, info):
             return True, None
@@ -94,6 +106,8 @@ class ModelDownloader:
             os.replace(path, partial)
         last_error = 'Download incompleto'
         for attempt in range(self.max_retries):
+            if stop is not None and stop.is_set():
+                return False, 'in pausa'
             try:
                 if self._valid(partial, info):
                     os.replace(partial, path)
@@ -104,6 +118,8 @@ class ModelDownloader:
                     with open(partial, 'wb'):
                         pass
                     offset = 0
+                if shutil.disk_usage(self.models_dir).free < expected-offset:
+                    return False, 'Spazio insufficiente per completare il download'
                 headers = {'Accept-Encoding': 'identity', 'User-Agent': 'ALLMA-model-downloader'}
                 if offset:
                     headers['Range'] = f'bytes={offset}-'
@@ -135,6 +151,11 @@ class ModelDownloader:
                         raise ValueError('Dimensione HTTP incompatibile con il modello')
                     if response.headers.get('Content-Encoding', 'identity') != 'identity':
                         raise ValueError('Codifica HTTP non supportata per la ripresa')
+                    if mode == 'wb':
+                        free = shutil.disk_usage(self.models_dir).free
+                        reusable = os.path.getsize(partial) if os.path.isfile(partial) else 0
+                        if free + reusable < expected:
+                            return False, 'Spazio insufficiente per riavviare il download'
                     received = 0
                     with open(partial, mode) as handle:
                         for chunk in response.iter_content(chunk_size=65536):
@@ -146,6 +167,10 @@ class ModelDownloader:
                             received += len(chunk)
                             if progress_callback:
                                 progress_callback(offset + received, expected)
+                            if stop is not None and stop.is_set():
+                                handle.flush()
+                                os.fsync(handle.fileno())
+                                return False, 'in pausa'
                         handle.flush()
                         os.fsync(handle.fileno())
                     if received != segment_size:
@@ -158,7 +183,11 @@ class ModelDownloader:
                 last_error = str(exc)
                 self.logger.warning('Download tentativo %s/%s: %s', attempt + 1, self.max_retries, exc)
                 if attempt + 1 < self.max_retries:
-                    time.sleep(self.retry_delay)
+                    if stop is not None:
+                        if stop.wait(self.retry_delay):
+                            return False, 'in pausa'
+                    else:
+                        time.sleep(self.retry_delay)
         return False, last_error
 
     def start_background_download(self, model_keys, progress_callback, completion_callback, on_model_complete=None):

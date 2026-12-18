@@ -56,13 +56,16 @@ def test_sidebar_destinations_are_internal_pages_and_all_benchmark_choices_remai
     assert len(doc.ids)==len(set(doc.ids))
     assert set(doc.screens)=={'settings','memory','dream','voice','profile','diagnostics','learning','personality'}
     assert not doc.popups
-    assert {'model-choice','backup-auto','notification-toggle','dream-mode-toggle','benchmark-start','decider-toggle','voice-mic-btn'}<=set(doc.ids)
+    assert {'model-installed','model-catalog','composer-model-name','backup-auto','notification-toggle',
+            'dream-mode-toggle','benchmark-start','decider-toggle','voice-mic-btn'}<=set(doc.ids)
     assert len(doc.options)==len(set(doc.options))
     tree=ast.parse((ROOT/'allma_model/ui/webview_bridge.py').read_text())
     allowed=next(node.comparators[0] for node in ast.walk(tree) if isinstance(node,ast.Compare)
                  and isinstance(node.left,ast.Name) and node.left.id=='profile'
                  and isinstance(node.ops[0],ast.NotIn) and isinstance(node.comparators[0],ast.Tuple))
-    assert set(doc.options)==set(ast.literal_eval(allowed))
+    # The paired battery diagnostic is armed by the external measurement runner.
+    assert set(ast.literal_eval(allowed))-set(doc.options)=={'energy_comparison'}
+    assert set(doc.options)<=set(ast.literal_eval(allowed))
 
 
 def test_offline_android_bundle_loads_navigation_after_legacy_callbacks():

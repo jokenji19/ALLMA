@@ -214,15 +214,14 @@ html {
     background: var(--accent-line);
 }
 
-/* Reasoning (Unchanged) */
+/* Reasoning disclosure */
 .reasoning-container {
-    margin-bottom: 8px;
-    background: var(--reasoning-bg);
-    border-radius: 14px;
-    overflow: hidden;
-    border: 1px solid rgba(76, 141, 255, 0.35);
-    width: 100%;
-    backdrop-filter: blur(6px);
+    box-sizing: border-box;
+    width: min(100%, 34rem);
+    background: var(--surface, var(--bot-bubble-bg));
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    margin-bottom: 3px;
 }
 
 .reasoning-container.hidden {
@@ -230,39 +229,95 @@ html {
 }
 
 .reasoning-header {
-    padding: 8px 12px;
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    font-size: 12px;
+    gap: 9px;
+    width: 100%;
+    min-height: 48px;
+    padding: 7px 13px;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: var(--text-primary);
+    text-align: start;
+    font: 550 13px/1.35 Inter, sans-serif;
+}
+
+.reasoning-header:active { background: var(--subtle, var(--reasoning-bg)); }
+.reasoning-label { display: grid; min-width: 0; gap: 1px; }
+.reasoning-phase { color: var(--text-secondary); font-size: 11px; font-weight: 450; }
+.reasoning-signal {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--subtle, var(--reasoning-bg));
     color: var(--primary-color);
-    background: rgba(76, 141, 255, 0.08);
-    letter-spacing: 0.3px;
+}
+.reasoning-signal::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+}
+[data-phase="thinking"] .reasoning-signal::after {
+    animation: reasoning-pulse 1.7s ease-in-out infinite;
+}
+[data-phase="answering"] .reasoning-signal::after { background: currentColor; }
+[data-phase="stopped"] .reasoning-signal { color: var(--text-secondary); }
+@keyframes reasoning-pulse {
+    50% { transform: scale(1.38); opacity: .48; }
 }
 
-.reasoning-content {
-    padding: 10px 12px;
-    font-size: 12px;
-    color: var(--text-secondary);
-    font-style: italic;
-    background: var(--reasoning-content-bg);
-    display: none;
+.details-chevron {
+    grid-column: 4;
+    width: 7px;
+    height: 7px;
+    margin: -4px 3px 0;
+    border: solid var(--text-secondary);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    transition: transform .18s ease, margin .18s ease;
+}
+.reasoning-container.open .details-chevron { margin-top: 4px; transform: rotate(225deg); }
+.reasoning-disclosure {
+    display: grid;
+    grid-template-rows: minmax(0, 0fr);
+    visibility: hidden;
+    transition: grid-template-rows .2s ease, visibility .2s;
+}
+.reasoning-container.open .reasoning-disclosure {
+    grid-template-rows: minmax(0, 1fr);
+    visibility: visible;
+}
+.reasoning-scroll {
+    min-height: 0;
+    max-height: min(240px, 42vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 0 0 15px 15px;
+    background: var(--paper, var(--reasoning-content-bg));
+}
+.reasoning-caption {
     border-top: 1px solid var(--border-color);
+    padding: 12px 14px 0;
+    font: 550 11px/1.4 Inter, sans-serif;
+    color: var(--text-secondary);
+}
+.reasoning-content {
+    padding: 6px 14px 14px;
+    font: 400 13px/1.65 Inter, sans-serif;
+    color: var(--text-primary);
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
-
-.reasoning-container.open .reasoning-content {
-    display: block;
-}
-
-.reasoning-header .chevron {
-    margin-left: auto;
-    transition: transform 0.3s;
-}
-
-.reasoning-container.open .chevron {
-    transform: rotate(180deg);
+.motion-paused [data-phase="thinking"] .reasoning-signal::after { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+    [data-phase="thinking"] .reasoning-signal::after { animation: none; }
+    .reasoning-disclosure, .details-chevron { transition: none; }
 }
 
 
@@ -386,18 +441,11 @@ body.dark-mode #voice-mode-btn {
     }
 }
 
-/* Timer Styling - VISIBILITY FIRST */
 .generation-timer {
-    font-size: 12px;
-    color: var(--primary-color);
-    margin-top: 4px;
-    text-align: right;
-    font-family: "JetBrains Mono", "Roboto Mono", monospace;
-    font-weight: bold;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 4px;
+    color: var(--text-secondary);
+    font: 450 11px/1.3 Inter, sans-serif;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 /* --- SIDEBAR & HEADER (v0.46) --- */

@@ -29,6 +29,27 @@ _EXPLANATION_LANGUAGES = {
 _FAILURE_QUESTIONS = frozenset({
     'perché hai bloccato la risposta', 'perche hai bloccato la risposta', 'why was the answer blocked',
 })
+_MISSED_ANSWER = {
+    'it': r'perch[eé] non (?:mi )?hai risposto(?: (?:alla (?:mia |ultima )?domanda|al (?:mio |precedente )?messaggio))?',
+    'en': r'why (?:didn t|did not) you (?:reply|respond|answer)(?: (?:to )?(?:me|my (?:last )?(?:question|message)))?',
+    'es': r'por qu[eé] no (?:me )?(?:respondiste|contestaste)(?: (?:a )?(?:mi |la )?(?:pregunta|mensaje))?',
+}
+_QUOTED_MISS = re.compile(
+    r'\s*(?:prima )?ti ho (?:chiesto|fatto(?: questa| la)? domanda)\s*:?\s*'
+    r'(?:"([^"\n]+)"|«([^»\n]+)»|“([^”\n]+)”)\s*[.!]?\s*(?:e |ma )?(?:tu )?'
+    r'non (?:mi )?hai risposto[.!]?\s*perch[eé][?!\.]*\s*', re.I)
+
+
+def missed_answer_request(message):
+    if len(message) > 400:
+        return None
+    if found := _QUOTED_MISS.fullmatch(message):
+        return 'it', next(part for part in found.groups() if part is not None).strip()
+    text = _plain(message)
+    for language, pattern in _MISSED_ANSWER.items():
+        if re.fullmatch(pattern, text):
+            return language, None
+    return None
 
 
 def explanation_request(message):
@@ -37,7 +58,7 @@ def explanation_request(message):
 
 def clarification_question(message):
     text = _plain(message)
-    return text in _EXPLANATION_LANGUAGES or text in _FAILURE_QUESTIONS
+    return text in _EXPLANATION_LANGUAGES or text in _FAILURE_QUESTIONS or bool(missed_answer_request(message))
 
 
 def technical_notice(record):
@@ -69,13 +90,19 @@ def opening_recovery(message):
             'language': 'it' if italian else 'en'}
 
 
-def unanswered_attempt(history):
+def unanswered_attempt(history, quoted=None):
     """Only the latest failure, across adjacent host explanations, is pending.
 
     Callers must scope history by user and conversation. A new substantive turn,
     a successful answer, or cancellation ends this chain; no archive is created.
     """
     index = len(history) - 1
+    if quoted is not None:
+        match = next((i for i in range(len(history) - 1, -1, -1)
+                      if history[i].role == 'user' and _plain(history[i].content) == _plain(quoted)), None)
+        if match is None or match + 1 >= len(history):
+            return None
+        index = match + 1
     while index >= 1:
         reply, request = history[index], history[index - 1]
         metadata = getattr(reply, 'metadata', {}) or {}
@@ -87,7 +114,7 @@ def unanswered_attempt(history):
             continue
         reason = (metadata.get('generation') or {}).get('status')
         if metadata.get('is_valid') is False and reason in GUARD_FAILURES:
-            return {'request': request, 'reason': reason}
+            return {'request': request, 'reason': reason, 'meta': metadata}
         return None
     return None
 

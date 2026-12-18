@@ -15,6 +15,19 @@ STATE_FILES = (
     'cognitive_state.json', 'allma_diary.json',
 )
 
+PROCEDURE_MODEL_OFF_PROBE = 'procedure-model-off-once'
+
+
+def consume_procedure_model_off_probe(private_dir, *, debuggable):
+    """Consume one private, debug-only request to test chat after a model-off boot."""
+    if debuggable is not True:
+        return False
+    try:
+        (Path(private_dir) / PROCEDURE_MODEL_OFF_PROBE).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
 
 def prepare_runtime_storage(private_dir, legacy_dir=None):
     from .state_restore import apply_pending_restore,RECEIPT

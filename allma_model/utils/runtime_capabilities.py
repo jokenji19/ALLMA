@@ -2,7 +2,7 @@
 import re
 from .dialogue_continuity import normalized, reciprocal_language, wellbeing_question
 from .dialogue_recovery import (
-    clarification_question, explanation_request, unanswered_attempt, opening_recovery,
+    clarification_question, explanation_request, missed_answer_request, unanswered_attempt, opening_recovery,
 )
 
 
@@ -39,6 +39,8 @@ def capability_items(core):
 
 
 def capability_reply(message, core, history):
+    if lang := _assessment_language(message):
+        return _ASSESSMENT[lang], 'runtime_capabilities', []
     query = normalized(message)
     query = re.sub(r'^(?:(?:ciao|allma|alma|tu)\s+)+', '', query)
     query = re.sub(r'\s+(?:allma|alma)$', '', query)
@@ -56,8 +58,10 @@ def capability_reply(message, core, history):
                  'al momento della richiesta, e mostrarti da dove vengono i dati. Identità e memoria restano locali.' if enabled else
             'Le ricerche online sono disattivate. Tocca il globo nella barra della chat per abilitarle.'),
             'runtime_web_access',[])
-    direct = query in {'cosa sai fare', 'che cosa sai fare', 'cosa puoi fare',
-                       'quali sono le tue capacità', 'quali sono le tue capacita'}
+    direct = re.fullmatch(
+        r'(?:e |ma |allora |quindi )?(?:tu )?(?:(?:che cosa|cosa) (?:sai|puoi|riesci a) fare'
+        r'|in cosa (?:puoi aiutarmi|mi puoi aiutare)|quali sono le tue capacit[àa])'
+        r'(?: di preciso| esattamente| in pratica)?', query)
     followup = query in {'solo questi sai fare', 'solo questo sai fare',
                         'sai fare altro', 'puoi fare altro', 'e poi', 'e altro'}
     previous = history[-1] if history else None
@@ -73,6 +77,59 @@ def capability_reply(message, core, history):
         text = 'Al momento posso:\n' + '\n'.join('• ' + item + '.' for item in items)
         text += '\nSono capacità del sistema, non esperienze personali; non garantisco risposte sempre corrette.'
     return text, 'runtime_capabilities', []
+
+
+_ASSESSMENT = {
+    'it': ('Me la cavo con calcoli precisi e con le informazioni salvate nelle nostre chat. '
+           'Con il modello collegato posso anche spiegarti concetti o aiutarti a scrivere. '
+           'Posso sbagliare, soprattutto se la domanda è ambigua o mi mancano dati.'),
+    'en': ('I can handle exact calculations and work with information saved in our chats. '
+           'With a model connected, I can also explain ideas and help you write. '
+           'I can make mistakes when a question is ambiguous or I’m missing information.'),
+    'es': ('Se me dan bien los cálculos exactos y puedo consultar lo que hemos guardado en el chat. '
+           'Con el modelo conectado puedo explicar conceptos y ayudarte a escribir. '
+           'Puedo equivocarme si la pregunta es ambigua o me faltan datos.'),
+}
+_ASSESSMENT_REQUESTS = {
+    'it': r'(?:quanto sei (?:brav[ao]|capace|affidabile)|sei (?:davvero )?brav[ao])',
+    'en': r'(?:how (?:good|capable|reliable) are you|are you (?:really )?good)',
+    'es': r'(?:qu[eé] tan (?:buen[oa]|capaz|fiable) eres|eres (?:realmente )?buen[oa])',
+}
+
+
+def _assessment_language(message):
+    if re.search(r'[\n«»“”"`]', message):
+        return None
+    query = re.sub(r'^(?:(?:allma|alma|tu) )+| (?:allma|alma)$', '', normalized(message))
+    return next((lang for lang, pattern in _ASSESSMENT_REQUESTS.items() if re.fullmatch(pattern, query)), None)
+
+
+_MISSED_IDENTITY_REPLY = {
+    'it': ('Ho scartato il tentativo precedente perché descriveva in modo incoerente la mia identità.',
+           'Il controllo di energia e temperatura ha fermato il secondo tentativo.'),
+    'en': ('I withheld the previous answer because it gave an inconsistent account of my identity.',
+           'The device’s power and temperature check prevented a second attempt.'),
+    'es': ('Retuve la respuesta anterior porque describía mi identidad de forma incoherente.',
+           'El control de energía y temperatura impidió un segundo intento.'),
+}
+
+
+def _missed_identity_reply(request, history, core):
+    language, quote = request
+    attempt = unanswered_attempt(history, quote)
+    if not attempt or attempt['reason'] != 'identity_conflict':
+        return None
+    reason, power = _MISSED_IDENTITY_REPLY[language]
+    if (attempt['meta'].get('turn_review') or {}).get('repair_status') == 'power_limit':
+        reason += ' ' + power
+    original = attempt['request'].content
+    if _assessment_language(original):
+        return reason + ' ' + _ASSESSMENT[language], 'runtime_capabilities', [original]
+    available = capability_reply(original, core, ())
+    if available is not None:
+        content, source, _ = available
+        return reason + '\n\n' + content, source, [original]
+    return reason, 'runtime_recovery_explanation', [original]
 
 
 _WELLBEING_REPLY = {
@@ -196,6 +253,11 @@ def self_description_reply(message, core, history, user_id=None):
         return opening['content'], source, opening['evidence']
     if reply := _reciprocal_reply(message, history, processor, user_id):
         return reply
+    if missed := missed_answer_request(message):
+        if reply := _missed_identity_reply(missed, history, core):
+            return reply
+        if missed[1] is not None:
+            return None
     if clarification_question(message):
         last = history[-1] if history else None
         from .identity_dialogue import project_origin_followup

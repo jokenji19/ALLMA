@@ -65,19 +65,22 @@ def verify_apk(apk):
                     base + 'llama_cpp/mtmd_cpp.' + suffix in names for suffix in ('py', 'pyc')):
                 raise ValueError('APK lacks the Qwen photo runtime')
             patches=ROOT/'libs/recipes/llamacpp_android/patches'
-            if (runtime.get('runtime_id') != 'allma-cpu-opencl-hexagon-v3'
+            if (runtime.get('runtime_id') != 'allma-cpu-opencl-hexagon-b11960'
+                    or runtime.get('llama_cpp_release') != 'b11960'
+                    or runtime.get('lfm3') is not True
+                    or runtime.get('validated_contracts') is not True
                     or runtime.get('dynamic_backends') is not True
                     or runtime.get('interactive_scheduling') is not True
                     or runtime.get('explicit_devices') is not True
                     or runtime.get('patch_set_sha256') != hashlib.sha256(
                         b''.join((patches/name).read_bytes() for name in
-                                 ['opencl-interactive.patch','explicit-devices.patch'])).hexdigest()
+                                 ['opencl-interactive.patch','explicit-devices.patch','b11960-bindings.patch'])).hexdigest()
                     or runtime.get('patch_sha256') != hashlib.sha256(
                         (ROOT / 'libs/recipes/llamacpp_android/patches/opencl-interactive.patch').read_bytes()).hexdigest()
                     or runtime.get('backends') != ['CPU', 'OpenCL', 'Hexagon']):
                 raise ValueError('APK lacks the optional OpenCL runtime')
             manifest=json.loads((ROOT/'libs/native_backend/hexagon/manifest.json').read_text())
-            if runtime.get('hexagon')!=manifest:
+            if runtime.get('hexagon')!=manifest or runtime.get('source_commit')!=manifest['source_commit']:
                 raise ValueError('APK contains a different optional Hexagon component')
             for name,digest in manifest['files'].items():
                 content=bundle.extractfile(base+'llama_cpp/'+name).read()
@@ -98,11 +101,13 @@ def verify_apk(apk):
                 raise ValueError('Not an Android ARM64 OpenCL backend')
             if any(name.endswith('/libOpenCL.so') for name in names | set(package.namelist())):
                 raise ValueError('The APK must use the system OpenCL driver, not bundle a replacement')
-            if b'qwen35' not in bundle.extractfile(base + 'llama_cpp/libllama.so').read():
-                raise ValueError('Native library lacks Qwen 3.5 architecture')
+            library = bundle.extractfile(base + 'llama_cpp/libllama.so').read()
+            if not all(name in library for name in (b'qwen35', b'lfm3')):
+                raise ValueError('Native library lacks Qwen 3.5 or LFM3 architecture')
     return {'apk': str(Path(apk).resolve()), 'sha256': hashlib.sha256(Path(apk).read_bytes()).hexdigest(),
             'payload_matches': True, 'startup_assets_match': True, 'native_presplash_matches': True, 'kivymd': '1.2.0', 'native_arch': 'arm64-v8a',
-            'llama_cpp_python':runtime['python_version'], 'qwen35':True,
+            'llama_cpp_python':runtime['python_version'], 'llama_cpp_release':runtime['llama_cpp_release'],
+            'qwen35':True, 'lfm3':True,
             'native_backends':runtime['backends'], 'dynamic_backends':True,
             'explicit_devices':True,'hexagon_role':'decider','native_update_health':True,
             'operation_owner_refresh':True}

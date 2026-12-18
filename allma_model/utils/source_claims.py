@@ -31,7 +31,9 @@ def unbacked_source_claim(text):
         r'\b(?:ho (?:verificato|consultato|controllato|cercato) (?:le |delle |su )?(?:fonti|internet|il web|online)|'
         r'(?:informazioni|dati|affermazioni|notizie)(?:\s+\w+){0,5}\s+(?:sono|risultano)\s+'
         r'(?:state\s+)?(?:confermat[ei]|verificat[ei])\s+da(?:lle)?\s+(?:fonti|ricerche)|'
-        r'(?:fonti|ricerche)\s+(?:storiche\s+)?(?:che ho|da me)\s+(?:consultat[eo]|verificat[eo]))\b',
+        r'(?:fonti|ricerche)\s+(?:storiche\s+)?(?:che ho|da me)\s+(?:consultat[eo]|verificat[eo])|'
+        r'(?:dati|informazioni|risultati)\s+(?:sono\s+)?basat[ei] su [^.!?\n]{0,100}\bfonti'
+        r'\s+(?:(?:storiche|primarie|secondarie)\s+){0,3}(?:verificate|consultate))\b',
         plain, re.I)
     return any(not re.search(r'\bnon\b', match[0], re.I)
                and not re.search(r'\bnon\s+(?:(?:è|e)\s+vero\s+che\s+)?$',

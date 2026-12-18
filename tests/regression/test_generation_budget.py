@@ -44,3 +44,32 @@ def test_reasoning_can_use_more_than_one_third_but_cannot_consume_answer_reserve
     assert [item[1]['max_tokens'] for item in calls] == [30, 30]
     assert result['budget_meta']['reasoning_truncated'] is True
     assert result['usage']['total_tokens'] == result['usage']['prompt_tokens'] + result['usage']['completion_tokens']
+
+
+def test_native_window_uses_the_actual_answer_prefix_without_adding_a_pass():
+    llm, calls = fake_llm()
+    prompt = 'Il compito <think>'
+    prefix = list(prompt.encode().split())
+    result = bounded_completion(llm, prompt, {'max_tokens': 100}, 70,
+                                prompt_token_ids=prefix, context_limit=110)
+    assert calls[0][0] == prefix
+    assert calls[0][1]['max_tokens'] == 70
+    assert calls[1][0] == b'Il compito <think>Ragionamento incompleto\n</think>\n\n'.split()
+    assert calls[1][1]['max_tokens'] == 110 - len(calls[1][0])
+    assert result['budget_meta']['answer_budget'] == calls[1][1]['max_tokens']
+    assert len(calls) == 2
+
+
+def test_window_policy_preserves_power_and_thermal_limits():
+    from dataclasses import replace
+    from time import monotonic
+    from allma_model.core.system_monitor import MetabolicState
+    from allma_model.utils.prompt_budget import context_budget_allowed
+
+    state = MetabolicState(source='android', is_valid=True, observed_at=monotonic(),
+                           battery_temp_celsius=34., thermal_api_available=True, thermal_status=1)
+    assert context_budget_allowed(state, android=True)
+    for limited in (replace(state, thermal_status=2), replace(state, battery_temp_celsius=41.5),
+                    replace(state, is_power_save=True), replace(state, energy_level=.10),
+                    replace(state, is_valid=False)):
+        assert not context_budget_allowed(limited, android=True)

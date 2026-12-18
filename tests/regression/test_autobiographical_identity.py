@@ -105,6 +105,12 @@ def test_backend_mentions_are_not_self_identification(text):
     assert not identity_conflict(text)
 
 
+def test_standalone_examples_are_not_mistaken_for_self_introductions():
+    assert not identity_conflict('Esempi di dialogo. «Mi chiamo Luna.»')
+    assert not identity_conflict('Nel testo: «Ciao! Il mio nome è Elena.»')
+    assert identity_conflict('Mi chiamo «Luna Maria».')
+
+
 def test_legacy_output_is_history_not_evidence(memory):
     add(memory, 'Il mio nome è Elena.', role='assistant', is_valid=True)
     assert not history_eligible(memory.messages[-1])

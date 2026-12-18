@@ -108,6 +108,58 @@ def test_wrong_shape_is_neither_streamed_nor_learned_when_topic_mentions_json(co
     assert not core.incremental_learner.knowledge_base
 
 
+@pytest.mark.parametrize('draft', ['{"totale": 9}', '{"rimanenti": "9"}', '{"rimanenti": true}',
+                                    '{"rimanenti": 8, "rimanenti": 9}', '{"rimanenti": 1e9999}',
+                                    '{"rimanenti": 9, "calcolo": "11 - 2"}'])
+def test_json_with_requested_numeric_key_rejects_other_shapes_before_delivery(core, draft):
+    core._llm.generate.return_value = draft
+    events = []
+    result = core.process_message('u', core.start_conversation('u'),
+        'Quanti soci rinnovano la quota ogni anno? Rispondi solo con un oggetto JSON con la chiave "rimanenti" e un valore numerico.',
+        context={'disable_answer_repair': True}, stream_callback=events.append)
+    assert not result.is_valid
+    assert result.metadata['generation']['status'] == 'format_mismatch'
+    assert not any(event['type'] == 'answer' for event in events)
+    core._llm.generate.assert_called_once()
+    assert 'scritta esattamente "rimanenti"' in core._llm.generate.call_args.kwargs['prompt']
+
+
+def test_json_quantity_is_verified_without_retrying_or_shortening_inference(core):
+    core._llm.generate.return_value = '{"rimanenti": 7}'
+    events = []
+    result = core.process_message('u', core.start_conversation('u'),
+        'In un vaso ci sono 11 fiori, ne tolgo 4 e ne aggiungo 2. Rispondi solo con un oggetto JSON con la chiave "rimanenti" e un valore numerico.',
+        context={'disable_answer_repair': True}, stream_callback=events.append)
+    assert result.is_valid and result.content == '{"rimanenti":9}'
+    assert result.metadata['knowledge_verified']
+    assert result.metadata['source'] == 'verified_calculation'
+    assert result.metadata['turn_review']['numeric_evidence']['roles'] == ['total', 'subtract', 'add']
+    assert ''.join(event['content'] for event in events if event['type'] == 'answer') == result.content
+    core._llm.generate.assert_called_once()
+    assert core._llm.generate.call_args.kwargs['thought_budget'] > 0
+
+
+def test_new_bounded_support_does_not_inherit_the_previous_json_task(core):
+    conversation = core.start_conversation('u')
+    core._llm.generate.return_value = '{"conteggio_giacenza": 9}'
+    result = core.process_message('u', conversation,
+        'In un vaso ci sono 11 fiori e ne tolgo 2. Rispondi solo con un oggetto JSON con la chiave "conteggio_giacenza" e un valore numerico.')
+    assert result.is_valid
+    support = 'Puoi essere felice per il corso e sentire allo stesso tempo l’ansia per il colloquio. Se ti aiuta, prepara un esempio concreto da raccontare.'
+    core._llm.generate.reset_mock()
+    core._llm.generate.return_value = support
+    result = core.process_message('u', conversation,
+        'Sono felice di aver finito il corso, ma mi sento in ansia per il colloquio. Rispondimi in due frasi.',
+        context={'disable_answer_repair': True})
+    assert result.is_valid and result.content == support
+    assert result.metadata['turn_review']['standalone_request']
+    core._llm.generate.assert_called_once()
+    options = core._llm.generate.call_args.kwargs
+    assert options['thought_budget'] > 0
+    assert 'conteggio_giacenza' not in options['prompt']
+    assert any('conteggio_giacenza' in row.content for row in core.conversational_memory.messages)
+
+
 def test_confirmed_recall_uses_the_same_scoped_format_policy(tmp_path):
     from allma_model.learning_system.answer_recall import AnswerRecall
     store=AnswerRecall(tmp_path/'recall.json')

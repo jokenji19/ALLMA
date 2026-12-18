@@ -125,3 +125,16 @@ def test_restored_missing_model_can_open_configuration_without_closing_memory():
     core.close.assert_not_called()
     queued[-1](0)
     view._accept_core.assert_called_once_with(core,None)
+
+
+def test_model_off_probe_keeps_both_models_disabled_for_one_startup():
+    core = Mock()
+    resolve, queued = methods(Mock(return_value=core))
+    view = SimpleNamespace(_startup_cancelled=Event(), _accept_core=Mock(), intro=Mock(),
+                           _procedure_model_off_probe=True)
+    resolve['_load_core'](view, 'db', 'models', True)
+    queued[-1](0)
+    assert core._procedure_model_off_probe and core.decision_runtime.enabled is False
+    core.decision_runtime.configure.assert_not_called()
+    core._ensure_mobile_llm.assert_not_called()
+    view._accept_core.assert_called_once_with(core, None)

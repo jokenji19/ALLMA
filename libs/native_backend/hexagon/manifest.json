@@ -1,16 +1,16 @@
 {
-  "release": "b11312",
-  "source_commit": "0c1e57098bba43ac29e6e3b677cdceebdd22334f",
-  "archive_sha256": "831a28efeb992108b84d54c5b7538388eba2978d567175e5cfd9843222c6c03d",
-  "source_url": "https://github.com/ggml-org/llama.cpp/releases/tag/b11312",
+  "release": "b11960",
+  "source_commit": "8642541b255bfb5dc39cd351a178be09013a55d6",
+  "archive_sha256": "b5f404eee508c2429d136cc95bcae2c6e1556612175fe3ccc223ac147a1a17cf",
+  "source_url": "https://github.com/ggml-org/llama.cpp/releases/tag/b11960",
   "architecture": "v79",
   "role": "decider",
   "files": {
-    "libggml-hexagon.so": "e45ea81707bb38a74ba828e3bb4fb29443bf714a8762fb536694651798b37810",
-    "libggml-htp-v79.so.bin": "63684ca64d6a9913fd2e4f0e1001dd212e87a17c8c23145553bddabbf89c907a"
+    "libggml-hexagon.so": "4ed53e6de5c8ff1a36ed164762cb634ed6bba51248b7ac3aead6f32e965619cc",
+    "libggml-htp-v79.so.bin": "9a134605681bea929079d2432feb8b28eac29a71d81e1a9d160739d38c774ccc"
   },
   "upstream_binary_sha256": {
-    "libggml-hexagon.so": "c41518fc003b2f46ceaccb0be968b990a572fea5f5860735507e0b18dd1d26f0",
-    "libggml-htp-v79.so": "63684ca64d6a9913fd2e4f0e1001dd212e87a17c8c23145553bddabbf89c907a"
+    "libggml-hexagon.so": "fed13fce6c0041f8ff96d46b13bdce620b59db6f60fa5554866bc7ea46c3c54b",
+    "libggml-htp-v79.so": "9a134605681bea929079d2432feb8b28eac29a71d81e1a9d160739d38c774ccc"
   }
 }

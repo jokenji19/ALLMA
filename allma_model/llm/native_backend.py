@@ -63,7 +63,8 @@ def update_status(*, reserve=False, resume=False):
 class NativeGuard:
     """Unexplained death stays quarantined; a verified APK update may recover."""
     def __init__(self, root, key, *, filename='gpu-pending.json'):
-        if filename not in {'gpu-pending.json', 'gpu-minicpm5-2b-pending.json', 'npu-decision-pending.json'}:
+        if filename not in {'gpu-pending.json', 'gpu-minicpm5-2b-pending.json', 'npu-decision-pending.json',
+                            'litert-lfm3-pending.json'}:
             raise ValueError('Unknown native operation marker')
         self.path = Path(root) / filename
         self.key = key
@@ -232,6 +233,17 @@ def device_ids(ggml, names):
     return tuple(int(pointer) for pointer in result)
 
 
+def load_cpu_runtime(directory, load, *, dynamic):
+    """Make CPU dependencies available before importing the Python bindings."""
+    _load(directory / 'libggml-base.so', load)
+    _load(directory / 'libggml-cpu.so', load)
+    ggml = _load(directory / 'libggml.so', load)
+    if dynamic and str(directory) not in _cpu_registries:
+        _register(ggml, directory / 'libggml-cpu.so')
+        _cpu_registries.add(str(directory))
+    return ggml
+
+
 def prepare_runtime(directory, model_path, *, verify_model, cache_root,
                     soc=None, driver_reader=opencl_driver, load=ctypes.CDLL, force_cpu=False):
     """CPU is always loaded first; only the measured profile may add OpenCL."""
@@ -243,13 +255,8 @@ def prepare_runtime(directory, model_path, *, verify_model, cache_root,
                                  device_ids=() if metadata.get('explicit_devices') is True else None)
         if metadata.get('python_version') != '0.3.36' or not metadata.get('qwen35'):
             raise RuntimeError('Unsupported bundled native runtime')
-        _load(directory / 'libggml-base.so', load)
-        _load(directory / 'libggml-cpu.so', load)
-        ggml = _load(directory / 'libggml.so', load)
         dynamic = metadata.get('dynamic_backends') is True
-        if dynamic and str(directory) not in _cpu_registries:
-            _register(ggml, directory / 'libggml-cpu.so')
-            _cpu_registries.add(str(directory))
+        ggml = load_cpu_runtime(directory, load, dynamic=dynamic)
         if force_cpu:
             if metadata.get('explicit_devices') is not True:
                 raise RuntimeError('Explicit CPU isolation is required for this diagnostic')
@@ -268,6 +275,10 @@ def prepare_runtime(directory, model_path, *, verify_model, cache_root,
             if name != 'QUALCOMM Adreno(TM) 830' or driver != TESTED_DRIVER:
                 return cpu('unmeasured_driver', driver)
             profile, marker = _OPENCL_PROFILES[model_key]
+            if metadata.get('validated_contracts') is True:
+                # This packaged profile reviews constrained answers in ALLMA,
+                # so the native grammar crash cannot recur on these turns.
+                profile += '-validated-contracts'
             key = hashlib.sha256((profile + metadata['source_sha256'] + MODELS[model_key]['sha256'] + driver).encode()).hexdigest()
             guard = NativeGuard(cache_root, key, filename=marker)
             if guard.blocked():
@@ -304,3 +315,16 @@ def prepare_android_backend(model_path, *, force_cpu=False):
     downloader = ModelDownloader(str(Path(model_path).parent))
     return prepare_runtime(Path(library).parent, model_path, verify_model=downloader._valid,
                            cache_root=private / 'allma_native_cache', force_cpu=force_cpu)
+
+
+def use_native_answer_grammar():
+    library = os.environ.get('LLAMA_CPP_LIB')
+    if 'ANDROID_PRIVATE' not in os.environ or not library:
+        return True
+    try:
+        metadata = json.loads(Path(library).with_name('allma_runtime.json').read_text())
+    except (OSError, ValueError):
+        return True
+    # b11960 can abort the process in llama_grammar_accept_token. ALLMA's
+    # existing output-contract review and revision still apply to the answer.
+    return metadata.get('validated_contracts') is not True

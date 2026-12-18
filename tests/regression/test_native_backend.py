@@ -265,7 +265,7 @@ def npu_runtime(runtime, tmp_path):
     data={'libggml-hexagon.so':b'host fixture','libggml-htp-v79.so.bin':b'DSP fixture'}
     manifest={'source_commit':npu.SOURCE_COMMIT,'architecture':'v79','role':'decider',
               'files':{name:hashlib.sha256(value).hexdigest() for name,value in data.items()}}
-    runtime.metadata.update(runtime_id='allma-cpu-opencl-hexagon-v3',explicit_devices=True,
+    runtime.metadata.update(runtime_id='allma-cpu-opencl-hexagon-b11960',explicit_devices=True,
                             backends=['CPU','OpenCL','Hexagon'],hexagon=manifest)
     (runtime.directory/'allma_runtime.json').write_text(json.dumps(runtime.metadata))
     for name,value in data.items():(runtime.directory/name).write_bytes(value)
@@ -302,7 +302,21 @@ def test_npu_decider_and_gpu_chat_keep_explicit_independent_devices(npu_runtime)
 def test_unmeasured_or_hot_npu_preserves_cpu_decider(npu_runtime,overrides,reason):
     choice=npu_runtime.prepare(**overrides)
     assert choice.kind=='cpu' and choice.reason==reason and choice.kwargs['devices']==[]
+    assert [Path(call.args[0]).name for call in npu_runtime.runtime.load.call_args_list] == [
+        'libggml-base.so', 'libggml-cpu.so', 'libggml.so',
+    ]
     npu_runtime.library.ggml_backend_register.assert_not_called()
+
+
+def test_native_answer_grammar_is_excluded_only_by_packaged_runtime_metadata(tmp_path, monkeypatch):
+    monkeypatch.setenv('ANDROID_PRIVATE', str(tmp_path))
+    monkeypatch.setenv('LLAMA_CPP_LIB', str(tmp_path / 'libllama.so'))
+    metadata = tmp_path / 'allma_runtime.json'
+    assert backend.use_native_answer_grammar()
+    metadata.write_text(json.dumps({'validated_contracts': True}))
+    assert not backend.use_native_answer_grammar()
+    monkeypatch.delenv('ANDROID_PRIVATE')
+    assert backend.use_native_answer_grammar()
 
 
 def test_corrupt_npu_component_is_not_loaded(npu_runtime):

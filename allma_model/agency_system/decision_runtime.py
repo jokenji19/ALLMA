@@ -24,8 +24,10 @@ class DecisionRuntime:
         self.store, self.temperature, self.factory = store, temperature, factory
         self.power_guard = None
         self.enabled = store.get('decision_runtime').get('enabled', True) is True
+        self.suspended = False
         self._engine = None
         self._lock = threading.Lock()
+        self._preload_lock = threading.Lock()
         self._closed = threading.Event()
         self._retry_after = 0.
         self.last = {'status':'not_used'}
@@ -35,7 +37,7 @@ class DecisionRuntime:
             available = self.path is not None and self.path.is_file() and self.path.stat().st_size == DECIDER_MODEL['size_bytes']
         except OSError:
             available = False
-        return {'enabled':self.enabled, 'available':available, 'loaded':self._engine is not None,
+        return {'enabled':self.enabled, 'suspended':self.suspended, 'available':available, 'loaded':self._engine is not None,
                 'closed':self._closed.is_set(), 'last_status':self.last.get('status'),
                 'backend':getattr(self._engine,'backend_info',{}).get('kind','not_loaded'),
                 'mode':'operational', 'model':'Decider 0.8B · Q4_K_M'}
@@ -53,14 +55,71 @@ class DecisionRuntime:
             self._retry_after = 0.
         if not enabled:
             # UI callers never wait for a native inference to finish.
-            threading.Thread(target=self.release, daemon=True, name='DeciderRelease').start()
+            threading.Thread(target=self.release, kwargs={'when': lambda: not self.enabled},
+                             daemon=True, name='DeciderRelease').start()
         return self.status()
+
+    def preload(self, allowed):
+        """Start at most one speculative load and share it with a concurrent turn."""
+        if (self._engine is not None or not self._active() or not allowed()
+                or not self._preload_lock.acquire(blocking=False)):
+            return
+        try:
+            threading.Thread(target=self._preload, args=(allowed,), daemon=True,
+                             name='DeciderPreload').start()
+        except RuntimeError:
+            self._preload_lock.release()
+            logging.warning('[DeciderPreload] Could not start worker')
+
+    def _active(self):
+        return self.enabled and not self.suspended and not self._closed.is_set()
+
+    def _unavailable_locked(self):
+        if ((self.power_guard is not None and not self.power_guard())
+                or (self.temperature and (self.temperature() or 0) >= 42)):
+            self._release_locked()
+            return 'thermal_pause'
+        if self.path is None or not self.path.is_file():
+            return 'model_missing'
+        return None
+
+    def _load_locked(self):
+        if self._engine is None:
+            engine = self.factory(self.path)
+            try:
+                engine.load()
+            except Exception:
+                engine.close()
+                raise
+            self._engine = engine
+
+    def _preload(self, allowed):
+        try:
+            if not self._lock.acquire(blocking=False):
+                return
+            try:
+                if (self._engine is not None or not self._active() or not allowed()
+                        or time.monotonic() < self._retry_after or self._unavailable_locked()):
+                    return
+                logging.info('[DeciderPreload] loading')
+                self._load_locked()
+                if not self._active() or not allowed() or self._unavailable_locked():
+                    self._release_locked()
+                    return
+                logging.info('[DeciderPreload] ready')
+            except Exception as error:
+                self._release_locked()
+                logging.info('[DeciderPreload] deferred: %s', type(error).__name__)
+            finally:
+                self._lock.release()
+        finally:
+            self._preload_lock.release()
 
     def choose(self, domain, state, question, options, *, cancel_event=None):
         start = time.perf_counter()
         result = {'domain':domain, 'mode':'operational', 'choice':None, 'status':'unavailable',
                   'elapsed_ms':0., 'total_ms':0.}
-        if self._closed.is_set() or not self.enabled:
+        if not self._active():
             result['status'] = 'closed' if self._closed.is_set() else 'disabled'
             return result
         if cancel_event is not None and cancel_event.is_set():
@@ -72,38 +131,35 @@ class DecisionRuntime:
         if time.monotonic() < self._retry_after:
             result['status'] = 'retry_deferred'
             return result
-        if not self._lock.acquire(blocking=False):
-            result['status'] = 'busy'
-            return result
-        try:
-            if self._closed.is_set() or not self.enabled:
+        while not self._lock.acquire(blocking=False):
+            if not self._preload_lock.locked():
+                result['status'] = 'busy'
+                return result
+            if cancel_event is not None and cancel_event.is_set():
+                result['status'] = 'cancelled'
+                return result
+            if not self._active():
                 result['status'] = 'disabled'
                 return result
-            if self.power_guard is not None and not self.power_guard():
-                self._release_locked()
-                result['status'] = 'thermal_pause'
+            if self._lock.acquire(timeout=.025):
+                break
+        try:
+            if not self._active():
+                result['status'] = 'disabled'
                 return result
-            if self.temperature and (self.temperature() or 0) >= 42:
-                self._release_locked()
-                result['status'] = 'thermal_pause'
+            if cancel_event is not None and cancel_event.is_set():
+                result['status'] = 'cancelled'
                 return result
-            if self.path is None or not self.path.is_file():
-                result['status'] = 'model_missing'
+            if unavailable := self._unavailable_locked():
+                result['status'] = unavailable
                 return result
-            if self._engine is None:
-                engine = self.factory(self.path)
-                try:
-                    engine.load()
-                except Exception:
-                    engine.close()
-                    raise
-                self._engine = engine
+            self._load_locked()
             answer = self._engine.decide(state, question, options, cancel_event=cancel_event)
             result.update(choice=answer.choice, status=answer.status,
                           probabilities=dict(answer.probabilities), elapsed_ms=answer.elapsed_ms,
                           backend=getattr(self._engine,'backend_info',{}).get('kind','cpu'))
             # Never consume a stale result after an opt-out or shutdown.
-            if self._closed.is_set() or not self.enabled or (cancel_event is not None and cancel_event.is_set()):
+            if self._closed.is_set() or not self.enabled or self.suspended or (cancel_event is not None and cancel_event.is_set()):
                 result.update(choice=None, status='cancelled')
                 self._release_locked()
         except Exception as error:
@@ -167,9 +223,10 @@ class DecisionRuntime:
             except Exception:
                 logging.warning('[Decider] Native release failed')
 
-    def release(self):
+    def release(self, *, when=None):
         with self._lock:
-            self._release_locked()
+            if when is None or when():
+                self._release_locked()
 
     def close(self):
         self._closed.set()

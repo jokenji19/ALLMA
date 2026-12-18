@@ -62,8 +62,6 @@ function prepareConversation() {
 
 function setChatBusy(busy) {
     chatBusy = busy;
-    if (window.brainView) window.brainView.setBusy(busy);
-    window.identity3d?.setThinking(busy && !newChatPending);
     messageInput.disabled = busy;
     document.getElementById('chat-status').textContent = busy ? (newChatPending ? 'Nuova conversazione…' : 'Sto rispondendo…') : '';
     updateComposer();
@@ -73,6 +71,12 @@ function setChatBusy(busy) {
         stop.disabled = newChatPending || activeRequestId === null || cancelIssuedRequestId === activeRequestId;
         stop.textContent = cancelIssuedRequestId !== null && cancelIssuedRequestId === activeRequestId ? 'Interruzione…' : 'Interrompi';
     }
+    try {
+        window.brainView?.setBusy(busy);
+        window.identity3d?.setThinking(busy && !newChatPending);
+    } catch (error) {
+        console.warn('ALLMA: animazione di attesa non disponibile', error);
+    }
 }
 
 window.chatNotice = function (text) {
@@ -80,9 +84,16 @@ window.chatNotice = function (text) {
     if (notice) notice.textContent = text;
 };
 
-window.turnFinished = function (requestId) {
+window.turnFinished = function (requestId, terminal = null) {
+    if (terminal && requestId > lastRequestId && currentStreamBubble && !newChatPending) {
+        window.startStream(requestId);
+    }
     if (requestId !== lastRequestId) return;
     backendBusy = false;
+    if (terminal && activeRequestId === requestId) {
+        const [content, ...details] = terminal;
+        window.endStream(content, requestId, ...details);
+    }
     setChatBusy(newChatPending || currentStreamBubble !== null);
 };
 
@@ -139,14 +150,19 @@ function sendMessage() {
             window.chatNotice('Il messaggio è troppo lungo. Dividilo in più parti.');
             return;
         }
-        addMessage(photo ? `Foto · ${text}` : text, 'user', null);
+        const submitted = addMessage(photo ? `Foto · ${text}` : text, 'user', null);
         messageInput.value = '';
         messageInput.blur();
 
         if (window.pyBridge) {
             // Mostra la bolla con i pallini animati prima del primo token
             window.startStream();
-            window.pyBridge.postMessage(envelope);
+            currentStreamBubble.submitted = submitted;
+            try {
+                window.pyBridge.postMessage(envelope);
+            } catch (_) {
+                window.chatRejected(text);
+            }
         } else {
             console.warn("No PyBridge");
             setTimeout(() => addMessage("Test response", 'bot', "Thinking..."), 1000);
@@ -166,7 +182,11 @@ function sendResearchChoice(query) {
 
 window.chatRejected = function (text) {
     if (activeRequestId !== null) return;
-    if (currentStreamBubble) currentStreamBubble.content.closest('.message-wrapper')?.remove();
+    if (currentStreamBubble) {
+        currentStreamBubble.submitted?.remove();
+        currentStreamBubble.content.closest('.message-wrapper')?.remove();
+        if (!chatContainer.children.length) chatContainer.innerHTML = emptyChatMarkup;
+    }
     backendBusy = false;
     finishStreamUI();
     if (!messageInput.value && typeof text === 'string') messageInput.value = text;
@@ -319,11 +339,9 @@ function addMessage(text, sender, thoughtText, planReview = null, origin = null)
 
     if (sender === 'bot' && thoughtText) {
         const reasoningContainer = clone.querySelector('.reasoning-container');
-        const reasoningContent = clone.querySelector('.reasoning-content');
-        if (reasoningContainer && reasoningContent) {
-            reasoningContainer.classList.remove('hidden');
-            reasoningContent.textContent = thoughtText;
-        }
+        prepareReasoning(reasoningContainer);
+        reasoningContainer.querySelector('.reasoning-content').textContent = thoughtText;
+        reasoningContainer.classList.remove('hidden');
     }
 
     const wrapper = clone.querySelector('.message-wrapper');
@@ -337,11 +355,40 @@ function addMessage(text, sender, thoughtText, planReview = null, origin = null)
     prepareConversation();
     chatContainer.appendChild(wrapper);
     scrollToBottom();
+    return wrapper;
+}
+
+let reasoningPanelSequence = 0;
+const reasoningTime = new Intl.NumberFormat('it', {minimumFractionDigits: 1, maximumFractionDigits: 1});
+
+function prepareReasoning(panel) {
+    const body = panel.querySelector('.reasoning-disclosure');
+    body.id = 'reasoning-details-' + (++reasoningPanelSequence);
+    panel.querySelector('.reasoning-header').setAttribute('aria-controls', body.id);
 }
 
 function toggleReasoning(header) {
-    const expanded = header.parentElement.classList.toggle('open');
+    const panel = header.closest('.reasoning-container');
+    const expanded = panel.classList.toggle('open');
+    panel.querySelector('.reasoning-disclosure').inert = !expanded;
     header.setAttribute('aria-expanded', String(expanded));
+}
+
+function reasoningPhase(panel, phase, label) {
+    panel.dataset.phase = phase;
+    panel.querySelector('.reasoning-phase').textContent = label;
+}
+
+function appendReasoning(bubble, text) {
+    const viewport = bubble.reasoningScroll;
+    const follow = bubble.reasoningContainer.classList.contains('open')
+        && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 28;
+    bubble.reasoning.appendData(text);
+    if (follow) viewport.scrollTop = viewport.scrollHeight;
+}
+
+function updateReasoningTimer(bubble) {
+    bubble.timer.textContent = reasoningTime.format((performance.now() - bubble.timing.started) / 1000) + ' s';
 }
 
 function scrollToBottom(force = false) {
@@ -431,7 +478,6 @@ window.addMessage = addMessage;
 
 // --- STREAMING & TIMER v24 (Text Based & Sinuous Buffer V6.5) ---
 let currentStreamBubble = null;
-let streamStartTime = 0;
 let timerInterval = null;
 
 // Buffer variables for decoupled rendering
@@ -512,7 +558,7 @@ function drainBuffer() {
     const changed = !!(responseBuffer || thoughtBuffer);
     const needsScroll = !!responseBuffer || (thoughtBuffer && currentStreamBubble.reasoningContainer.classList.contains('open'));
     if (thoughtBuffer) {
-        currentStreamBubble.reasoning.textContent += thoughtBuffer;
+        appendReasoning(currentStreamBubble, thoughtBuffer);
         thoughtBuffer = "";
     }
     if (responseBuffer) {
@@ -547,19 +593,18 @@ function finishStreamUI() {
     if (timerInterval) clearInterval(timerInterval);
     timerInterval = null;
 
-    if (currentStreamBubble && streamStartTime > 0 && !currentStreamBubble.timerFrozen) {
-        const duration = (Date.now() - streamStartTime) / 1000;
-        const textSpan = currentStreamBubble.timer.querySelector('.timer-text');
-        if (textSpan) textSpan.textContent = duration.toFixed(2) + "s (UI Finish)";
-    }
     if (currentStreamBubble) {
-        attachMessageCopy(currentStreamBubble.content.closest('.message-wrapper'), currentStreamBubble.rawFullText || '');
+        try {
+            attachMessageCopy(currentStreamBubble.content.closest('.message-wrapper'), currentStreamBubble.rawFullText || '');
+        } catch (error) {
+            console.warn('ALLMA: azioni della risposta non disponibili', error);
+        }
     }
     currentStreamBubble = null;
-    streamStartTime = 0;
-    window.referenceActivity?.finish(activeRequestId);
+    const finishedRequestId = activeRequestId;
     activeRequestId = null;
     setChatBusy(newChatPending || backendBusy);
+    window.referenceActivity?.finish(finishedRequestId);
 }
 
 // --- SIDEBAR LOGIC (v0.47) ---
@@ -1635,18 +1680,13 @@ window.startStream = function (requestId = null) {
     typingDots.innerHTML = '<span></span><span></span><span></span>';
     contentSpan.appendChild(typingDots);
 
-    // Setup Thinking
     const reasoningContainer = clone.querySelector('.reasoning-container');
-    const reasoningContent = clone.querySelector('.reasoning-content');
-    if (reasoningContent) reasoningContent.textContent = '';
-
-    // Create Timer
-    const timerDiv = document.createElement('div');
-    timerDiv.className = 'generation-timer';
-    timerDiv.innerHTML = '<span>Elaborazione ·</span> <span class="timer-text">0.0s</span>';
+    prepareReasoning(reasoningContainer);
+    reasoningPhase(reasoningContainer, 'thinking', 'In corso');
+    const notes = document.createTextNode('');
+    reasoningContainer.querySelector('.reasoning-content').append(notes);
 
     const wrapper = clone.querySelector('.message-wrapper');
-    reasoningContainer.appendChild(timerDiv);
 
     prepareConversation();
     chatContainer.appendChild(wrapper);
@@ -1654,31 +1694,21 @@ window.startStream = function (requestId = null) {
 
     currentStreamBubble = {
         content: contentSpan,
-        reasoning: reasoningContent,
+        reasoning: notes,
         reasoningContainer: reasoningContainer,
-        timer: timerDiv,
+        reasoningScroll: reasoningContainer.querySelector('.reasoning-scroll'),
+        timer: reasoningContainer.querySelector('.generation-timer'),
         dotsCleared: false,
-        timerFrozen: false,
         timing: {started: performance.now(), firstRender: false, firstFrameMs: null,
             completeFrameMs: null, completed: null, progressiveFrame: null}
     };
 
-    streamStartTime = Date.now();
     responseBuffer = "";
     thoughtBuffer = "";
     lastStreamRender = 0;
     isDraining = false;
     isBackendFinished = false;
 
-    // Real-time Update
-    if (timerInterval) clearInterval(timerInterval);
-    timerInterval = setInterval(() => {
-        if (streamStartTime > 0) {
-            const duration = (Date.now() - streamStartTime) / 1000;
-            const textSpan = currentStreamBubble.timer.querySelector('.timer-text');
-            if (textSpan) textSpan.textContent = duration.toFixed(1) + "s";
-        }
-    }, 500);
 };
 
 window.streamChunk = function (text, isThought, requestId = null) {
@@ -1687,7 +1717,11 @@ window.streamChunk = function (text, isThought, requestId = null) {
     if (isThought) {
         if (currentStreamBubble.reasoningContainer.classList.contains('hidden')) {
             currentStreamBubble.reasoningContainer.classList.remove('hidden');
-            // The user chooses whether to expand response details.
+            currentStreamBubble.timer.hidden = false;
+            updateReasoningTimer(currentStreamBubble);
+            timerInterval = setInterval(() => {
+                if (!document.hidden && currentStreamBubble) updateReasoningTimer(currentStreamBubble);
+            }, 500);
         }
         thoughtBuffer += text;
         scheduleStreamRender();
@@ -1703,16 +1737,7 @@ window.streamChunk = function (text, isThought, requestId = null) {
             const dots = currentStreamBubble.content.querySelector('.typing-dots');
             if (dots) dots.remove();
             currentStreamBubble.dotsCleared = true;
-        }
-        if (!currentStreamBubble.timerFrozen) {
-            currentStreamBubble.timerFrozen = true;
-            if (timerInterval) clearInterval(timerInterval);
-            timerInterval = null;
-            if (currentStreamBubble && streamStartTime > 0) {
-                const duration = (Date.now() - streamStartTime) / 1000;
-                const textSpan = currentStreamBubble.timer.querySelector('.timer-text');
-                if (textSpan) textSpan.textContent = duration.toFixed(2) + " s";
-            }
+            reasoningPhase(currentStreamBubble.reasoningContainer, 'answering', 'Risposta in arrivo');
         }
 
         responseBuffer += text;
@@ -1744,21 +1769,30 @@ function attachUnresolvedTurn(wrapper, origin = null) {
     label.textContent = origin?.kind === 'incomplete' && typeof origin.label === 'string'
         ? origin.label.slice(0, 120) : 'Risposta non completata';
     if (origin?.kind === 'incomplete' && typeof origin.detail === 'string') label.title = origin.detail.slice(0, 600);
-    if ((origin?.label === 'Ricerca senza riscontro' || origin?.reason === 'context_limit') && label.title) {
+    if (label.title) {
         const detail = document.createElement('p');
         detail.className = 'turn-source-status';
         detail.textContent = label.title;
         state.append(detail);
     }
-    const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = 'Modifica domanda';
-    edit.addEventListener('click', () => {
+    const restoreQuestion = resend => {
         if (chatBusy || newChatPending || messageInput.value.trim()) return;
         let previous = wrapper.previousElementSibling;
         while (previous && !previous.classList.contains('user')) previous = previous.previousElementSibling;
         const question = previous?.querySelector('.content, .message-bubble');
-        if (question) { messageInput.value = question.textContent; messageInput.focus(); }
-    });
+        if (!question) return;
+        messageInput.value = question.textContent;
+        if (resend && !messageInput.value.startsWith('Foto · ')) sendMessage();
+        else messageInput.focus();
+    };
+    const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = 'Modifica domanda';
+    edit.addEventListener('click', () => restoreQuestion(false));
     state.prepend(label); state.append(edit); wrapper.appendChild(state);
+    if (['identity_conflict', 'inference_error', 'validation_unavailable', 'empty_answer'].includes(origin?.reason)) {
+        const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Riprova';
+        retry.addEventListener('click', () => restoreQuestion(true));
+        state.append(retry);
+    }
 }
 
 function attachCompletionAction(wrapper, requestId, cancelled = false) {
@@ -1781,59 +1815,59 @@ function attachCompletionAction(wrapper, requestId, cancelled = false) {
 window.endStream = function (finalContent, requestId = null, status = null, planReview = null, origin = null, generationTiming = null) {
     if (requestId !== null && requestId !== activeRequestId) return;
     const followFinal = !!currentStreamBubble && chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight < 140;
-    window.updateVoiceAnswer(finalContent);
-    if (window.brainView) window.brainView.answer(finalContent);
-    if (currentStreamBubble && thoughtBuffer) {
-        currentStreamBubble.reasoning.textContent += thoughtBuffer;
-        thoughtBuffer = '';
-    }
-    if (typeof finalContent === 'string' && currentStreamBubble) {
-        const displayContent = status === 'cancelled'
-            ? (currentStreamBubble.rawFullText || '') + responseBuffer : finalContent;
-        responseBuffer = '';
-        currentStreamBubble.rawFullText = displayContent;
-        // Final text is authoritative even if the token stream was revised.
-        renderSafeMarkdown(currentStreamBubble.content, displayContent);
-        const timing = currentStreamBubble.timing;
-        timing.completed = performance.now();
-        if (!timing.firstRender) recordAnswerFrame(currentStreamBubble);
-        recordAnswerFrame(currentStreamBubble, true);
-        lastChatDelivery = {requestId, timing, generation: generationTiming};
-        if (!displayContent.trim() && status !== 'cancelled') {
-            attachUnresolvedTurn(currentStreamBubble.content.closest('.message-wrapper'), origin);
+    try {
+        const bubble = currentStreamBubble;
+        const wrapper = bubble?.content.closest('.message-wrapper');
+        if (bubble && thoughtBuffer) {
+            appendReasoning(bubble, thoughtBuffer);
+            thoughtBuffer = '';
         }
-    }
-    if (currentStreamBubble && (status === 'cancelled' || (status === 'truncated_answer' && finalContent?.trim()))) {
-        attachCompletionAction(currentStreamBubble.content.closest('.message-wrapper'), requestId, status === 'cancelled');
-    }
-    if (currentStreamBubble) attachPlanReview(currentStreamBubble.content.closest('.message-wrapper'), planReview);
-    if (currentStreamBubble) window.learningUI?.attachOrigin(currentStreamBubble.content.closest('.message-wrapper'), origin);
-    if (currentStreamBubble) {
-        window.webReferenceUI?.attachChoices?.(currentStreamBubble.content.closest('.message-wrapper'), origin, sendResearchChoice, true);
-    }
-    isBackendFinished = true;
-    if (typeof VoiceFX !== 'undefined' && VoiceFX.isActive && VoiceFX.isActive()) {
-        // Native recognizer and playback callbacks own the voice state.
-        VoiceFX.bump(0.25);
-    }
+        if (typeof finalContent === 'string' && bubble) {
+            const displayContent = status === 'cancelled'
+                ? (bubble.rawFullText || '') + responseBuffer : finalContent;
+            responseBuffer = '';
+            bubble.rawFullText = displayContent;
+            // Final text is authoritative even if the token stream was revised.
+            try {
+                renderSafeMarkdown(bubble.content, displayContent);
+            } catch (error) {
+                bubble.content.textContent = displayContent;
+                console.warn('ALLMA: formattazione della risposta non disponibile', error);
+            }
+            const timing = bubble.timing;
+            timing.completed = performance.now();
+            if (!timing.firstRender) recordAnswerFrame(bubble);
+            recordAnswerFrame(bubble, true);
+            lastChatDelivery = {requestId, timing, generation: generationTiming};
+            if (!displayContent.trim() && status !== 'cancelled') {
+                attachUnresolvedTurn(wrapper, origin);
+            }
+        }
+        if (wrapper) {
+            if (status === 'cancelled' || (status === 'truncated_answer' && finalContent?.trim())) {
+                attachCompletionAction(wrapper, requestId, status === 'cancelled');
+            }
+            attachPlanReview(wrapper, planReview);
+            window.learningUI?.attachOrigin(wrapper, origin);
+            window.webReferenceUI?.attachChoices?.(wrapper, origin, sendResearchChoice, true);
+        }
+        window.updateVoiceAnswer(finalContent);
+        window.brainView?.answer(finalContent);
+        if (VoiceFX.isActive()) VoiceFX.bump(0.25);
+    } finally {
+        isBackendFinished = true;
+        if (currentStreamBubble && !currentStreamBubble.timer.hidden) {
+            const panel = currentStreamBubble.reasoningContainer;
+            if (status === 'cancelled') reasoningPhase(panel, 'stopped', 'Interrotto');
+            else if (!finalContent?.trim()) reasoningPhase(panel, 'stopped', 'Risposta incompleta');
+            else if (generationTiming?.reasoning_truncated) reasoningPhase(panel, 'done', 'Limite di ragionamento raggiunto');
+            else reasoningPhase(panel, 'done', 'Concluso');
+            updateReasoningTimer(currentStreamBubble);
+        }
 
-    // Stop the running timer update, as backend is done
-    if (timerInterval) clearInterval(timerInterval);
-    timerInterval = null;
-
-    // Update timer text to show Backend finish time
-    if (currentStreamBubble && streamStartTime > 0) {
-        const duration = (Date.now() - streamStartTime) / 1000;
-        const textSpan = currentStreamBubble.timer.querySelector('.timer-text');
-        if (textSpan) textSpan.textContent = duration.toFixed(2) + " s";
-        currentStreamBubble.timerFrozen = true;
-    }
-
-    // The validated final response replaces the preview immediately.
-    if (responseBuffer.length === 0) {
         finishStreamUI();
+        if (followFinal) scrollToBottom(true);
     }
-    if (followFinal) scrollToBottom(true);
 };
 
 // --- SYNERGY GRAPH UPDATE ---
@@ -2382,84 +2416,232 @@ window.openBenchmarkSettings = function () {
 
 // The native model is replaceable; personal history belongs to ALLMA.
 window.modelUI = {
-    models: [], busy: false, request: 0, selectionRequired: false, selectionMessage: '', recoveryShown: false,
+    models: [], rows: [], active: null, selection: null, busy: false, request: 0,
+    operation: null, downloadStarted: false, recoveryShown: false, coreOnly: false,
     refresh() {
         if (!this.busy) {
-            window.pyBridge.postMessage(JSON.stringify({type:'action',action:'list_models', request: ++this.request}));
+            window.pyBridge.postMessage(JSON.stringify({type:'action', action:'list_models', request:++this.request}));
         }
+    },
+    refreshActive() {
+        window.pyBridge.postMessage(JSON.stringify({type:'action', action:'active_model'}));
+    },
+    updateActive(model, coreOnly = false) {
+        this.active = model || null;
+        this.coreOnly = coreOnly === true;
+        const pill = document.getElementById('composer-model');
+        const name = model?.name || (this.coreOnly ? 'ALLMA Core' : 'Modelli');
+        const label = model ? 'Modello in uso: ' + name + '. Apri la gestione dei modelli.'
+            : this.coreOnly ? 'ALLMA Core. Apri la gestione dei modelli.' : 'Scegli il modello di ALLMA';
+        pill.dataset.active = String(!!model);
+        pill.setAttribute('aria-label', label);
+        pill.title = model?.name || '';
+        document.getElementById('composer-model-name').textContent = model?.short_name || name;
+        document.getElementById('model-current').dataset.active = String(!!model);
+        document.getElementById('model-current-caption').textContent = this.coreOnly ? 'Modalità in uso' : 'Modello in uso';
+        document.getElementById('model-current-name').textContent = model?.name ||
+            (this.coreOnly ? 'ALLMA Core' : 'Nessun modello attivo');
+        const details = document.getElementById('model-current-meta');
+        const backend = model?.backend === 'opencl' ? 'GPU OpenCL' : model?.backend === 'cpu' ? 'CPU' : '';
+        details.textContent = this.coreOnly ? 'Memoria, deduzioni e competenze locali'
+            : [model?.modalities, model?.engine === 'litert-lm' ? 'LiteRT-LM' : '', backend].filter(Boolean).join(' · ');
+        details.hidden = !details.textContent;
+        this.select();
+    },
+    message(text = '', error = false) {
+        const status = document.getElementById('model-status');
+        status.textContent = text;
+        status.dataset.error = String(error);
+    },
+    show(key) {
+        if (this.busy) return;
+        this.selection = this.selection === key ? null : key;
+        document.getElementById('model-backend').value = this.active?.key === this.selection
+            ? this.active.backend_preference || 'auto' : 'auto';
+        this.select();
+    },
+    renderRows() {
+        const controls = document.getElementById('model-controls');
+        document.getElementById('model-controls-home').append(controls);
+        this.rows = [];
+        for (const [section, items] of [
+            ['installed', this.models.filter(model => model.available)],
+            ['catalog', this.models.filter(model => !model.available)]
+        ]) {
+            document.getElementById('model-' + section + '-section').hidden = !items.length;
+            const list = document.getElementById('model-' + section);
+            list.replaceChildren();
+            for (const model of items) {
+                const card = document.createElement('li');
+                card.className = 'model-card';
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'model-row';
+                button.onclick = () => this.show(model.key);
+                const copy = document.createElement('span');
+                copy.className = 'model-row-copy';
+                const name = document.createElement('span');
+                name.className = 'model-row-name';
+                name.textContent = model.name;
+                const meta = document.createElement('span');
+                meta.className = 'model-row-meta';
+                meta.textContent = [model.modalities, this.formatSize(model.size_bytes)].filter(Boolean).join(' · ');
+                copy.append(name, meta);
+                const state = document.createElement('span');
+                state.className = 'model-row-state';
+                const arrow = document.createElement('span');
+                arrow.className = 'model-chevron';
+                arrow.setAttribute('aria-hidden', 'true');
+                button.append(copy, state, arrow);
+                card.append(button);
+                list.append(card);
+                this.rows.push({model, card, button, state});
+            }
+        }
+        this.select();
+    },
+    formatSize(bytes) {
+        if (!Number.isFinite(bytes)) return '';
+        const div = bytes < 1e9 ? 1e6 : 1e9;
+        return new Intl.NumberFormat('it', {maximumFractionDigits:div === 1e9 ? 2 : 0}).format(bytes/div)
+            + (div === 1e9 ? ' GB' : ' MB');
     },
     select() {
-        const key = document.getElementById('model-choice').value;
-        const model = this.models.find(m => m.key === key);
-        const button = document.getElementById('model-apply');
-        button.disabled = this.busy || !model || model.active;
-        button.textContent = !model ? 'Verifico i modelli…' : model.active ? 'Modello in uso' : model.available ? 'Verifica e usa' : 'Scarica e usa';
-        if (!this.busy && model) {
-            const backend = model.backend === 'opencl' ? ' · GPU OpenCL' : model.backend === 'cpu' ? ' · CPU' : '';
-            document.getElementById('model-status').textContent =
-                `${model.active ? 'In uso' : model.available ? (model.verified ? 'Verificato' : 'Installato · verifica prima dell’uso') : 'Da scaricare'}${backend} · ${(model.size_bytes/1e9).toFixed(2)} GB · ${model.quantization} · ragionamento disponibile`;
+        const coreOnly = document.getElementById('model-core-only');
+        coreOnly.hidden = this.coreOnly;
+        coreOnly.disabled = this.busy;
+        const controls = document.getElementById('model-controls');
+        let chosen;
+        for (const row of this.rows) {
+            const {model, card, button, state} = row;
+            const active = model.key === this.active?.key;
+            const expanded = model.key === this.selection;
+            if (expanded) chosen = row;
+            card.dataset.active = String(active);
+            button.disabled = this.busy;
+            button.setAttribute('aria-expanded', String(expanded));
+            if (expanded) button.setAttribute('aria-controls', controls.id);
+            else button.removeAttribute('aria-controls');
+            state.textContent = active ? 'In uso' : model.engine_supported === false ? 'Richiede aggiornamento'
+                : model.available ? 'Installato' : model.partial_bytes ? 'Da riprendere' : 'Da scaricare';
         }
-        if (!this.busy && this.selectionRequired) document.getElementById('model-status').textContent = this.selectionMessage;
+        controls.hidden = !chosen;
+        if (!chosen) return;
+        if (controls.parentElement !== chosen.card) chosen.card.append(controls);
+        const model = chosen.model;
+        const active = model.key === this.active?.key;
+        const supported = model.engine_supported !== false;
+        const managed = model.managed !== false;
+        const backend = document.getElementById('model-backend');
+        const sameBackend = backend.value === (this.active?.backend_preference || 'auto');
+        document.getElementById('model-backend-row').hidden = !managed || !model.available || !supported;
+        backend.disabled = this.busy;
+        const apply = document.getElementById('model-apply');
+        apply.hidden = !managed || !model.available || !supported || (active && sameBackend);
+        apply.disabled = this.busy;
+        apply.textContent = active ? 'Applica' : 'Attiva';
+        const download = document.getElementById('model-download');
+        download.hidden = !managed || model.available || this.downloadStarted;
+        download.disabled = this.busy;
+        download.textContent = model.partial_bytes ? 'Riprendi' : 'Scarica';
+        document.getElementById('model-pause').hidden = !this.downloadStarted;
+        const loadFile = document.getElementById('model-import');
+        loadFile.hidden = !managed || model.available;
+        loadFile.disabled = this.busy;
+        const remove = document.getElementById('model-delete');
+        remove.hidden = !managed || active || !(model.installed_bytes || model.partial_bytes || model.available);
+        remove.disabled = this.busy;
+        const details = document.getElementById('model-details');
+        details.textContent = (supported ? [model.engine === 'litert-lm' ? 'LiteRT-LM' : 'GGUF', model.quantization, model.hardware, model.license]
+            : [model.engine_requirement || 'Il motore attuale non supporta questo modello.', model.quantization, model.license])
+            .filter(Boolean).join(' · ');
+        details.hidden = !details.textContent;
     },
     apply() {
-        if (this.busy) return;
-        const key = document.getElementById('model-choice').value;
-        if (!this.models.some(m => m.key === key && !m.active)) return;
+        const button = document.getElementById('model-apply');
+        if (!button.hidden && !button.disabled) this.action('apply_model');
+    },
+    action(action) {
+        const buttons = {apply_model:'model-apply', download_model:'model-download',
+            import_model:'model-import', delete_model:'model-delete'};
+        const button = document.getElementById(buttons[action]);
+        if (this.busy || !this.selection || !button || button.hidden || button.disabled) return;
+        const backend = document.getElementById('model-backend').value || 'auto';
+        this.operation = action;
+        this.downloadStarted = false;
         this.busy = true;
-        document.getElementById('model-choice').disabled = true;
         this.select();
-        document.getElementById('model-status').textContent = 'Preparo il modello. Mantieni ALLMA aperta.';
-        window.pyBridge.postMessage(JSON.stringify({type:'action', action:'apply_model', key, request: ++this.request}));
+        this.message(action === 'import_model' ? 'Scegli il file del modello nei documenti Android.' : 'Preparo il modello…');
+        window.pyBridge.postMessage(JSON.stringify({type:'action', action, key:this.selection, backend, request:++this.request}));
+    },
+    disable() {
+        if (this.busy || this.coreOnly) return;
+        this.operation = 'disable_model';
+        this.busy = true;
+        this.select();
+        this.message('Attivo ALLMA Core…');
+        window.pyBridge.postMessage(JSON.stringify({type:'action', action:'disable_model', request:++this.request}));
+    },
+    pause() {
+        if (!this.downloadStarted) return;
+        this.downloadStarted = false;
+        this.select();
+        window.pyBridge.postMessage(JSON.stringify({type:'action', action:'pause_model', request:this.request}));
+        this.message('Metto in pausa il download…');
+    },
+    remove() {
+        const model = this.models.find(item => item.key === this.selection);
+        if (!model || model.key === this.active?.key || this.busy || document.getElementById('model-delete').hidden) return;
+        if (window.confirm('Vuoi rimuovere i file locali di ' + model.name + '?')) this.action('delete_model');
     },
     update(data) {
-        // A slow inventory reply must not clear the progress of a newer switch.
         if (data.request !== this.request) return;
-        const choice = document.getElementById('model-choice');
-        const status = document.getElementById('model-status');
         const progress = document.getElementById('model-progress');
-        if (!choice) return;
+        this.downloadStarted = this.operation === 'download_model' && data.phase === 'download' && data.progress < 1;
         if (data.phase === 'ready') {
-            const previous = choice.value;
-            const previousActive = (this.models.find(m => m.active) || {}).key;
+            const applied = this.operation === 'disable_model' ||
+                (this.operation === 'apply_model' && data.active_model?.key === this.selection);
             this.models = data.models || [];
             this.busy = !!data.busy;
-            this.selectionRequired = data.selection_required === true;
-            this.selectionMessage = data.selection_message || 'Scegli un modello per riprendere la conversazione.';
-            choice.replaceChildren(...this.models.map(model => {
-                const option = document.createElement('option');
-                option.value = model.key;
-                option.textContent = model.name + (model.active ? ' · in uso' : '');
-                return option;
-            }));
-            const active = this.models.find(m => m.active);
-            const modelLabel = document.getElementById('composer-model-name');
-            if (modelLabel) modelLabel.textContent = active ? active.name : 'Modello locale';
-            choice.value = this.models.some(m => m.key === previous) && (!active || active.key === previousActive) ? previous : (active || this.models[0] || {}).key || '';
-            choice.disabled = this.busy;
+            this.operation = null;
+            const storage = document.getElementById('model-storage');
+            storage.textContent = Number.isFinite(data.free_bytes) ?
+                this.formatSize(data.managed_bytes) + ' nei modelli · ' + this.formatSize(data.free_bytes) + ' liberi' : '';
+            storage.hidden = !storage.textContent;
+            if (applied || !this.models.some(model => model.key === this.selection)) this.selection = null;
+            if (data.selection_required && !this.selection) {
+                this.selection = this.models.find(model => model.available && model.engine_supported !== false)?.key || null;
+            }
+            this.updateActive(data.active_model, data.core_only);
+            document.getElementById('model-backend').value = this.active?.key === this.selection
+                ? this.active.backend_preference || 'auto' : 'auto';
+            this.renderRows();
             progress.hidden = true;
-            this.select();
-            if (this.selectionRequired && !this.recoveryShown && window.appNav) {
+            this.message(data.selection_required ? (data.selection_message || 'Attiva un modello per riprendere la conversazione.')
+                : data.message || '');
+            if (data.selection_required && !this.recoveryShown && window.appNav) {
                 this.recoveryShown = true;
                 window.appNav.go('settings/model');
             }
-            if (!this.selectionRequired) this.recoveryShown = false;
+            if (!data.selection_required) this.recoveryShown = false;
         } else if (data.phase === 'error') {
             this.busy = false;
-            choice.disabled = false;
+            this.operation = null;
             progress.hidden = true;
             this.select();
-            status.textContent = data.error || 'Cambio non riuscito. Riprova.';
+            this.message(data.error || 'Operazione non riuscita. Riprova.', true);
         } else {
             this.busy = true;
-            choice.disabled = true;
             this.select();
             progress.hidden = false;
-            if (data.phase === 'loading' || data.phase === 'verifying' || (data.phase === 'download' && data.progress >= 1)) {
+            if (data.phase === 'loading' || data.phase === 'verifying' || data.phase === 'disabling' || data.progress >= 1) {
                 progress.removeAttribute('value');
-                status.textContent = data.phase === 'loading' ? 'Collego il nuovo modello ad ALLMA…' : 'Verifico il file prima di usarlo…';
+                this.message(data.phase === 'disabling' ? 'Attivo ALLMA Core…'
+                    : data.phase === 'loading' ? 'Attivo il modello…' : 'Verifico l’integrità del file…');
             } else {
                 progress.value = Math.max(0, Math.min(1, data.progress || 0));
-                status.textContent = `Download · ${Math.floor(progress.value*100)}%`;
+                this.message((data.phase === 'importing' ? 'Importazione' : 'Download')
+                    + ' · ' + Math.floor(progress.value*100) + '%');
             }
         }
     }
@@ -2467,6 +2649,9 @@ window.modelUI = {
 
 // Populate the composer immediately; inventory never hashes GGUF files.
 window.modelUI.refresh();
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) window.modelUI.refreshActive();
+});
 
 window.deciderUI = {
     refresh() { window.pyBridge.postMessage(JSON.stringify({type:'action',action:'decider_status'})); },
@@ -2480,7 +2665,8 @@ window.deciderUI = {
         if (typeof data.enabled === 'boolean') toggle.checked = data.enabled;
         if (data.error) { document.getElementById('decider-status').textContent = data.error; return; }
         toggle.checked = !!data.enabled;
-        document.getElementById('decider-status').textContent = !data.enabled ? 'Disattivato. ALLMA usa il percorso ordinario.'
+        document.getElementById('decider-status').textContent = data.suspended ? 'In pausa mentre usi ALLMA Core.'
+            : !data.enabled ? 'Disattivato. ALLMA usa il percorso ordinario.'
             : !data.available ? 'Modello assente: installalo con «Prova del decisore» in Diagnostica.'
             : data.last_status === 'thermal_pause' ? 'In pausa per temperatura. ALLMA continua con il percorso ordinario.'
             : data.loaded ? 'Operativo · modello caricato. Le decisioni incerte restano ad ALLMA.'

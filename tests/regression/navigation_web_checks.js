@@ -26,7 +26,7 @@ async function runNavigationChecks() {
     check(document.querySelectorAll('.settings-link').length===7,'Sette categorie ordinate e accessibili');
     window.msgQueue.length=0;
     appNav.go('settings/model');await tick();
-    check(document.getElementById('settings-title').textContent==='Modello di ALLMA','Titolo della sottopagina aggiornato');
+    check(document.getElementById('settings-title').textContent==='Modelli','Titolo della sottopagina aggiornato');
     check(window.msgQueue.some(v=>JSON.parse(v).action==='list_models'),'Modelli richiesti entrando nella pagina corretta');
     const before=window.msgQueue.length;appNav.go('settings/model');check(window.msgQueue.length===before,'Nessun caricamento duplicato sulla stessa pagina');
     await back();check(appNav.current==='settings' && !document.getElementById('settings-home').hidden,'Indietro dalla sottopagina torna all’indice');

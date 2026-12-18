@@ -1,4 +1,5 @@
 """Conservative detection of consecutive lexical loops, independent of topic."""
+from bisect import bisect_left
 import re
 import unicodedata
 
@@ -19,7 +20,8 @@ def requested_repetition(request):
     return False
 
 
-def repetition_start(text):
+def repetition_start(text, *, checked_prefix=0):
+    """Find the first loop. A clean prefix may be reused when appending text."""
     if not isinstance(text, str) or not text:
         return None
     # Code and numeric matrices legitimately contain repeated instructions/values.
@@ -27,8 +29,16 @@ def repetition_start(text):
     words = list(re.finditer(r"[^\W\d_][\w’'-]*", plain, re.UNICODE))
     if len(words) < 6:
         return None
+    first_end = 6
+    if checked_prefix:
+        # A token can extend the last word or complete a three-backtick fence.
+        # Earlier endpoints were already checked, with identical words and gaps.
+        first_end = max(6, bisect_left(words, checked_prefix - 2, key=lambda match: match.end()) + 1)
+        offset = max(0, first_end - 32)  # Eight words repeated four times.
+        words = words[offset:]
+        first_end -= offset
     normalized = [unicodedata.normalize('NFKC', m[0]).casefold() for m in words]
-    for end in range(6, len(words)+1):
+    for end in range(first_end, len(words)+1):
         for size in range(1, min(8, end//4)+1):
             repeats = 6 if size == 1 else 4
             start = end - size*repeats

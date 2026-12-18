@@ -1,0 +1,144 @@
+--- a/llama_cpp/llama_cpp.py
++++ b/llama_cpp/llama_cpp.py
+@@ -163,12 +163,12 @@
+ # define LLAMA_SESSION_MAGIC   LLAMA_FILE_MAGIC_GGSN
+ LLAMA_SESSION_MAGIC = LLAMA_FILE_MAGIC_GGSN
+ # define LLAMA_SESSION_VERSION 10
+-LLAMA_SESSION_VERSION = 10
++LLAMA_SESSION_VERSION = 11
+ 
+ # define LLAMA_STATE_SEQ_MAGIC   LLAMA_FILE_MAGIC_GGSQ
+ LLAMA_STATE_SEQ_MAGIC = LLAMA_FILE_MAGIC_GGSQ
+ # define LLAMA_STATE_SEQ_VERSION 3
+-LLAMA_STATE_SEQ_VERSION = 3
++LLAMA_STATE_SEQ_VERSION = 4
+ 
+ # struct llama_vocab;
+ llama_vocab_p = NewType("llama_vocab_p", int)
+@@ -1106,6 +1106,7 @@
+         ("cb_eval_user_data", ctypes.c_void_p),
+         ("type_k", ctypes.c_int),
+         ("type_v", ctypes.c_int),
++        ("moe_cache_size", ctypes.c_size_t),
+         ("abort_callback", ggml_abort_callback),
+         ("abort_callback_data", ctypes.c_void_p),
+         ("embeddings", ctypes.c_bool),
+@@ -5248,6 +5249,8 @@
+         ("n_p_eval", ctypes.c_int32),
+         ("n_eval", ctypes.c_int32),
+         ("n_reused", ctypes.c_int32),
++        ("n_reallocs_same", ctypes.c_int32),
++        ("n_reallocs_diff", ctypes.c_int32),
+     ]
+ 
+ 
+--- a/llama_cpp/mtmd_cpp.py
++++ b/llama_cpp/mtmd_cpp.py
+@@ -208,6 +208,7 @@
+     _fields_ = [
+         ("inp_vision", c_bool),
+         ("inp_audio", c_bool),
++        ("gen_audio", c_bool),
+     ]
+ 
+ 
+@@ -256,14 +257,11 @@
+         embd: Optional["_Pointer[c_float]"]
+         top_k: int
+         top_p: float
+-        seed: int
+         temp: float
+         codes: Optional["_Pointer[c_int32]"]
+         n_codes: int
+         feats: Optional["_Pointer[c_float]"]
+         n_feats: int
+-        state_data: Optional["_Pointer[c_char]"]
+-        state_size: int
+ 
+     _fields_ = [
+         ("type", c_int),
+@@ -271,14 +269,13 @@
+         ("embd", POINTER(c_float)),
+         ("top_k", c_int32),
+         ("top_p", c_float),
+-        ("seed", c_uint32),
+         ("temp", c_float),
++        ("penalty_repeat", c_float),
++        ("penalty_last_n", c_int32),
+         ("codes", POINTER(c_int32)),
+         ("n_codes", c_size_t),
+         ("feats", POINTER(c_float)),
+         ("n_feats", c_size_t),
+-        ("state_data", POINTER(c_char)),
+-        ("state_size", c_size_t),
+     ]
+ 
+ 
+@@ -310,8 +307,6 @@
+         is_eos: bool
+         audio: Optional["_Pointer[c_float]"]
+         n_samples: int
+-        state_data: Optional["_Pointer[c_char]"]
+-        state_size: int
+ 
+     _fields_ = [
+         ("codes", POINTER(c_int32)),
+@@ -322,8 +317,6 @@
+         ("is_eos", c_bool),
+         ("audio", POINTER(c_float)),
+         ("n_samples", c_size_t),
+-        ("state_data", POINTER(c_char)),
+-        ("state_size", c_size_t),
+     ]
+ 
+ 
+@@ -416,6 +409,7 @@
+         ("fps_target", c_float),
+         ("ffmpeg_bin_dir", c_char_p),
+         ("timestamp_interval_ms", c_int64),
++        ("no_soundtrack", c_bool),
+     ]
+ 
+ 
+@@ -458,11 +452,15 @@
+         out_type: int
+ 
+     _fields_ = [
++        ("stream", c_bool),
+         ("seq_id", llama_cpp.llama_seq_id),
+         ("prompt", c_char_p),
+         ("prompt_len", c_size_t),
++        ("n_past", c_int32),
++        ("out_mode", c_int),
+         ("speaker_ref", mtmd_bitmap_p_ctypes),
+         ("lang", c_char_p),
++        ("voice", c_char_p),
+         ("top_k", c_int32),
+         ("top_p", c_float),
+         ("seed", c_uint32),
+@@ -1051,22 +1049,19 @@
+     ...
+ 
+ 
+-# // note: this API is stateless, caller must handle state management and audio frame accumulation
+-# MTMD_API int32_t mtmd_gen_audio_process(mtmd_context * ctx,
+-#                                 const struct mtmd_gen_inp * inp,
+-#                                 struct mtmd_gen_out * out);
++# b11960 requires a native audio generation state for this entry point.
+ @ctypes_function(
+     "mtmd_gen_audio_process",
+-    [mtmd_context_p_ctypes, POINTER(mtmd_gen_inp), POINTER(mtmd_gen_out)],
++    [mtmd_context_p_ctypes, c_void_p, POINTER(mtmd_gen_inp), POINTER(mtmd_gen_out)],
+     c_int32,
+ )
+ def mtmd_gen_audio_process(
+     ctx: mtmd_context_p,
++    state: c_void_p,
+     inp: "_Pointer[mtmd_gen_inp]",
+     out: "_Pointer[mtmd_gen_out]",
+     /,
+ ) -> int:
+-    """Process one audio generation step."""
+     ...
+ 
+ 

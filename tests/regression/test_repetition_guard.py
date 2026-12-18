@@ -18,6 +18,26 @@ def test_legitimate_short_repetition_and_code_are_not_loops(text):
     assert repetition_start(text) is None
 
 
+@pytest.mark.parametrize('chunk_size', [1, 5, 23, 71])
+@pytest.mark.parametrize('suffix', [
+    'Controllo le misure. ' * 6,
+    'funzione funzione funzione funzione funzione funzione ',
+    '```\n' + 'misure ' * 12 + '\n``` ' + 'Prova l’interruttore. ' * 6,
+    'opzioni.\n\n' + 'Parole con le stesse lettere. ' * 2,
+])
+def test_streaming_guard_matches_whole_text_across_chunk_boundaries(chunk_size, suffix):
+    alphabet = 'abcdefg'
+    head = ' '.join('voce' + a + b + c for a in alphabet for b in alphabet for c in alphabet) + '. '
+    previous = head
+    for start in range(0, len(suffix), chunk_size):
+        observed = previous + suffix[start:start+chunk_size]
+        expected = repetition_start(observed)
+        assert repetition_start(observed, checked_prefix=len(previous)) == expected
+        if expected is not None:
+            break
+        previous = observed
+
+
 def test_compatibility_keeps_penalty_when_window_kwarg_is_unsupported():
     seen=[]
     def api(prompt, *, repeat_penalty):

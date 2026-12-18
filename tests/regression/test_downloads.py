@@ -110,7 +110,7 @@ def test_failed_transfer_preserves_existing_final(downloader, tmp_path, monkeypa
 
 def test_duplicate_download_is_rejected(downloader, monkeypatch):
     calls = []
-    def nested(path, info, callback):
+    def nested(path, info, callback, stop=None):
         calls.append(downloader.download_model('test'))
         return True, None
     monkeypatch.setattr(downloader, '_download_locked', nested)

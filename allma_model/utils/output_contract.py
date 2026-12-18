@@ -1,5 +1,7 @@
-"""Explicit output shapes; no reference answers and no silent answer rewriting."""
+"""Read and validate explicit output shapes."""
+from dataclasses import dataclass
 import json
+import math
 import re
 
 from .chat_signals import NON_ASCII_STOPS, has_sentence_content, skip_graphic_prefix
@@ -10,6 +12,7 @@ _SENTENCE_BOUNDARY = re.compile(rf'[{_SENTENCE_MARKS}]+\ufe0f?')
 _INLINE_TECHNICAL = re.compile(r'`[^`\n]*(?:`|(?=\n|$))|https?://[^\s<>«»“”"「」『』`]+', re.I)
 _CLOSE_QUOTE = re.compile(r'["»”」』]+')
 _AFTER_PAUSE = re.compile(r'\s*(\S)')
+_PLAIN_SENTENCE_BREAK = re.compile(r'[.!?]+\s+(?P<next>\S)')
 _CHAT_SENTENCE_COUNTS = (
     re.compile(r'\b(?:responde|escribe|explica)\s+en\s+([1-5]|una|dos|tres|cuatro|cinco)\s+(?:frases?|oraciones?)\b'
                r'|(?:^|(?<=[?!.]))\s*([1-5]|una|dos|tres|cuatro|cinco)\s+(?:frases?|oraciones?)\s+y\s+un\s+emoji\b', re.I),
@@ -58,6 +61,127 @@ def _contract_text(request):
             return ' ' * len(match[0])
         return value if value.casefold() in labels else ' ' * len(match[0])
     return _QUOTED.sub(replace, request or '')
+
+
+_DIRECTIVE = r'(?:^|(?<=[.!?;\n]))[ \t]*'
+_ORDERED_HEADINGS = re.compile(
+    _DIRECTIVE + r'(?:numer(?:a(?:ne)?|ali|ale)|number)\s+(?:(?:i|le|gli|the)\s+)?'
+    r'(?:(?P<count>[1-9][0-9]?|[^\W\d_]+)\s+)?'
+    r'(?:passaggi|passi|punti|sezioni|fasi|steps|points|sections|stages)\s+'
+    r'(?:in quest[’\']?o ordine|nell[’\']ordine(?: seguente)?|in (?:this|the following) order)\s*:'
+    r'\s*(?P<labels>[^.!?;\n]{3,420})', re.I)
+_FINAL_LINE = re.compile(
+    _DIRECTIVE + r'(?:(?:dopo|after)\s+[^,.;!?\n]{1,60}[, \t]+)?'
+    r'(?:chiudi|concludi|termina|end|close|finish)\s+(?:con (?:la|una) riga|with (?:the|a) line)'
+    r'\s*:?[ \t]*(?P<quote>[«“"`])(?P<line>[^»”"`\r\n]{1,100})[»”"`]'
+    r'(?=\s*(?:[.!?;\n]|$))', re.I)
+_LABEL = re.compile(r"[^\W\d_][^\W_]*(?:[ ’'/-][^\W_]+){0,7}\Z")
+_SECTION_HEADING = re.compile(
+    r'^(?P<indent> {0,3})(?P<heading>#{1,6}[ \t]+)?'
+    r'(?P<marker>(?P<number>[1-9][0-9]{0,2})[.)][ \t]+|[-+*][ \t]+)?'
+    r'(?P<label>\*{0,2}[^\W\d_][^:\n*]{0,60}?\*{0,2})[ \t]*(?P<colon>:|$)', re.M)
+_CODE_BLOCK = re.compile(r'^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*(?=\n|$)', re.M | re.S)
+_CODE_FENCE = re.compile(r'^ {0,3}(?:```|~~~)', re.M)
+_LAYOUT_NUMBERS = ('uno due tre quattro cinque sei sette otto nove dieci undici dodici '
+                   'tredici quattordici quindici sedici diciassette diciotto diciannove venti').split()
+_ENGLISH_NUMBERS = ('one two three four five six seven eight nine ten eleven twelve thirteen '
+                    'fourteen fifteen sixteen seventeen eighteen nineteen twenty').split()
+
+
+def _label_key(text):
+    return ' '.join(text.strip('* \t').casefold().replace('’', "'").split())
+
+
+@dataclass(frozen=True)
+class RequestedLayout:
+    labels: tuple[str, ...] = ()
+    closing_line: str = ''
+
+    def __bool__(self):
+        return bool(self.labels or self.closing_line)
+
+    def render(self, text):
+        """Apply explicit presentation to complete prose, preserving its body."""
+        plain = _CODE_BLOCK.sub(lambda block: re.sub(r'[^\n]', ' ', block[0]), text)
+        if not text or _CODE_FENCE.search(plain):
+            return text, False
+        body = text
+        if self.closing_line:
+            markers = [line for line in re.finditer(r'^.*$', plain, re.M)
+                       if line[0].strip(' *«»“”"`\t').casefold() == self.closing_line.casefold()]
+            if len(markers) > 1:
+                return text, False
+            if markers:
+                line = markers[0]
+                start = line.start()
+                end = line.end()
+                if start:
+                    start -= 1  # Consume the newline before the relocated marker.
+                body = (body[:start] + body[end:]).strip('\n')
+                plain = (plain[:start] + plain[end:]).strip('\n')
+        if self.labels:
+            expected = [_label_key(label) for label in self.labels]
+            headings = [match for match in _SECTION_HEADING.finditer(plain)
+                        if match['colon'] or match['marker'] or match['heading']
+                        or _label_key(match['label']) in expected]
+            labeled = [match for match in headings if _label_key(match['label']) in expected]
+            # Normally use exact headings. A different heading can be corrected
+            # only if the matching topic occurs in that section's own body and
+            # the full sequence has one unambiguous heading per requested item.
+            selected = labeled if len(labeled) == len(expected) else headings
+            if (len(selected) != len(expected)
+                    or any(match['number'] and match not in selected for match in headings)):
+                return text, False
+            edits = []
+            for index, (match, label, key) in enumerate(zip(selected, self.labels, expected)):
+                observed = _label_key(match['label'])
+                if observed != key:
+                    end = selected[index + 1].start() if index + 1 < len(selected) else len(body)
+                    if (observed in expected or not re.search(r'(?<!\w)' + re.escape(key) + r'(?!\w)',
+                            _label_key(plain[match.end():end]))):
+                        return text, False
+                    old_label = match['label']
+                    bare = old_label.strip('* \t')
+                    title = label[:1].upper() + label[1:]
+                    edits.append((match.start('label'), match.end('label'), old_label.replace(bare, title, 1)))
+                if match['number'] != str(index + 1):
+                    marker_start = match.end('heading') if match['heading'] else match.end('indent')
+                    edits.append((marker_start, match.start('label'), f'{index + 1}. '))
+            for start, stop, replacement in sorted(edits, reverse=True):
+                body = body[:start] + replacement + body[stop:]
+        if self.closing_line:
+            if not body.strip():
+                return text, False
+            body = body.rstrip() + '\n\n' + self.closing_line
+        return body, True
+
+
+def requested_layout(request):
+    """Recognize ordered headings and a literal closing line on direct requests."""
+    request = request or ''
+    quoted = list(_QUOTED.finditer(request))
+
+    def outside_quotes(match):
+        return not any(span.start() <= match.start() < span.end() for span in quoted)
+
+    lists = [match for match in _ORDERED_HEADINGS.finditer(request) if outside_quotes(match)]
+    labels = ()
+    if len(lists) == 1:
+        match = lists[0]
+        count_word = (match['count'] or '').casefold()
+        counts = {word: n for words in (_LAYOUT_NUMBERS, _ENGLISH_NUMBERS) for n, word in enumerate(words, 1)}
+        count = int(count_word) if count_word.isdecimal() else counts.get(count_word)
+        pieces = re.split(r',\s*', match['labels'].strip())
+        if count == len(pieces) + 1:
+            pieces[-1:] = re.split(r'\s+(?:e|and)\s+', pieces[-1], maxsplit=1, flags=re.I)
+        pieces = [re.sub(r'^(?:e|and)\s+', '', piece.strip(), flags=re.I) for piece in pieces]
+        if ((not count_word or count == len(pieces)) and 2 <= len(pieces) <= 30
+                and len({_label_key(piece) for piece in pieces}) == len(pieces)
+                and all(_LABEL.fullmatch(piece) for piece in pieces)):
+            labels = tuple(pieces)
+    endings = {match['line'].strip() for match in _FINAL_LINE.finditer(request)
+               if outside_quotes(match) and match['quote'].translate(str.maketrans('«“', '»”')) == request[match.end() - 1]}
+    return RequestedLayout(labels, endings.pop() if len(endings) == 1 else '')
 
 
 def requested_sentence_count(request):
@@ -126,6 +250,17 @@ def sentence_count(text):
 
 def valid_sentence_count(text, count):
     return not count or sentence_count(text) == count
+
+
+def complete_sentence_prefix(text, count):
+    """Find a complete plain-prose answer once a following sentence starts."""
+    for boundary in _PLAIN_SENTENCE_BREAK.finditer(mask_inline_technical(text)):
+        if not boundary['next'].isupper():
+            continue
+        prefix = text[:boundary.start('next')].rstrip()
+        if not re.search(r'\b[A-Z]\.$', prefix) and sentence_count(prefix) == count:
+            return prefix
+    return None
 
 
 _WORD_LIMIT = re.compile(
@@ -223,6 +358,31 @@ def valid_contract(text, kind):
     if kind == 'number':
         return bool(re.fullmatch(r'\s*[-+]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?\s*', text))
     return text.strip().casefold() in ({'yes','no'} if kind == 'yes_no_en' else {'sì','si','no'})
+
+
+def numeric_json_request(request):
+    """Separate an explicit final single-field JSON directive from its task."""
+    match = re.search(
+        r'(?:^|(?<=[.!?;]))\s*(?:rispondi(?:mi)?|scrivi|restituisci)\s+'
+        r'(?:solo|soltanto|esclusivamente)\s+(?:(?:con|in)\s+)?(?:un\s+)?(?:oggetto\s+)?'
+        r'json(?:\s+valido)?\s+con\s+la\s+chiave\s+'
+        r'(?P<quote>["\'`])?(?P<key>[^\W\d]\w{0,63})(?(quote)(?P=quote))'
+        r'\s+e\s+(?:il|un)\s+valore\s+numerico(?:\s+corretto)?\s*[.!?]?\s*\Z',
+        request, re.I)
+    return (match['key'], request[:match.start()].strip()) if match else None
+
+
+def valid_numeric_json_field(text, key):
+    if not text.lstrip().startswith('{'):
+        return False
+    try:
+        fields = json.loads(text, object_pairs_hook=list)
+    except (ValueError, RecursionError):
+        return False
+    if len(fields) != 1 or fields[0][0] != key:
+        return False
+    value = fields[0][1]
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def native_grammar(kind):

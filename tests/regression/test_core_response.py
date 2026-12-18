@@ -1042,7 +1042,7 @@ def test_failed_model_switch_restores_old_motor_without_touching_memory(core,tmp
             raise ValueError('Unsupported native architecture')
         return restored
     monkeypatch.setattr('allma_model.llm.mobile_gemma_wrapper.MobileGemmaWrapper',factory)
-    with pytest.raises(RuntimeError,match='personal state was preserved'):
+    with pytest.raises(RuntimeError,match='dati personali sono conservati'):
         core.switch_model('bad.gguf')
     assert core._llm is restored and core._llm_ready
     assert core.conversational_memory is original_memory
@@ -1052,7 +1052,7 @@ def test_failed_model_switch_restores_old_motor_without_touching_memory(core,tmp
 
 def test_model_switch_refuses_active_or_borrowed_motor(core,tmp_path):
     core._user_active.set()
-    with pytest.raises(RuntimeError,match='Wait'):
+    with pytest.raises(RuntimeError,match='Attendi'):
         core.switch_model('anything.gguf')
     core._user_active.clear()
 
@@ -1300,7 +1300,7 @@ def test_model_switch_blocks_busy_states_before_releasing_motor(core, tmp_path):
         elif state == 'benchmark': core._benchmark_active = True
         elif state == 'dream': core.dream_manager.is_dreaming = True
         else: core._shutdown_event.set()
-        with pytest.raises(RuntimeError, match='Wait'):
+        with pytest.raises(RuntimeError, match='Attendi'):
             core.switch_model('anything.gguf')
         old.close.assert_not_called()
     core._user_active.clear(); core._shutdown_event.clear()
@@ -1382,6 +1382,52 @@ class MemoryProbeEngine:
         return self.answer
     def get_generation_meta(self, request_id):
         return {'finish_reason':'stop'}
+
+
+def test_open_text_generation_uses_the_native_window_and_retains_required_context(core):
+    from allma_model.llm.model_binding import ContextWindowExceeded
+
+    class Engine(MemoryProbeEngine):
+        def __init__(self):
+            super().__init__('Organizza la raccolta per data e conserva una copia separata.')
+            self.reservations = []
+            self.binding.reasoning = True
+
+        def prepare_working_chat(self, messages, budget, **options):
+            self.reservations.append(budget)
+            if len(self.reservations) == 1:
+                raise ContextWindowExceeded('Required context needs more input space')
+            return self.binding.prepare(messages, lambda data: data.split(), budget, **options)
+
+    core._llm = Engine()
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    message = 'Organizza una guida operativa dettagliata per archiviare le fotografie di famiglia.'
+    result = core.process_message('u', core.start_conversation('u'), message)
+    assert result.is_valid
+    options = core._llm.generate.call_args.kwargs
+    assert options['use_context_budget'] is True
+    assert message in options['prompt']
+    assert core._llm.reservations[0] > core._llm.reservations[1]
+    assert core._llm.reservations[1] == options['thought_budget'] + 32
+
+
+@pytest.mark.parametrize('finish', ['stop', 'length'])
+def test_numbered_layout_renders_complete_content_once_and_preserves_partial_answers(core, finish):
+    original = 'Carta: Prepara i fogli.\n\nSpago: Piega il filo.'
+    question = ('Spiega come realizzare un segnalibro. Numera i due passaggi in questo ordine: carta, filo. '
+                'Dopo il secondo passaggio chiudi con la riga «Fine della guida».')
+    engine = core._llm = MemoryProbeEngine(original)
+    engine.generate = Mock(wraps=engine.generate)
+    engine.get_generation_meta = Mock(return_value={'finish_reason': finish})
+    result = core.process_message('u', core.start_conversation('u'), question)
+    assert result.is_valid
+    engine.generate.assert_called_once()
+    if finish == 'stop':
+        assert result.content == '1. Carta: Prepara i fogli.\n\n2. Filo: Piega il filo.\n\nFine della guida'
+        assert result.metadata['turn_review']['answer_layout']['rendered'] is True
+    else:
+        assert result.content == original
+        assert result.metadata['generation']['status'] == 'truncated_answer'
 
 
 def test_native_context_limit_is_visible_recoverable_and_keeps_the_original_request(core):
@@ -1703,6 +1749,9 @@ def test_shared_category_does_not_prove_overlap(core):
     ('Cosa indica HTTP 403?', 'Forbidden', 'http_403'),
     ('Cosa significa HTTP 404? Confrontalo con HTTP 403.', 'HTTP 403 indica', 'http_404'),
     ('In che anno cadde il Muro di Berlino? Rispondi solo con un numero.', '1989', 'berlin_wall'),
+    ('Spiegami perché il sale disciolto nell’acqua non è sparito.', 'ioni sodio', 'salt_dissolution'),
+    ('What happens when table salt dissolves in water?', 'chloride ions', 'salt_dissolution'),
+    ('¿Qué pasa cuando la sal se disuelve en el agua?', 'iones sodio', 'salt_dissolution'),
 ])
 def test_stable_facts_answer_offline_with_source(core, request_text, expected, fact):
     from allma_model.core.learning_insights import response_origin
@@ -1732,6 +1781,10 @@ def test_stable_facts_answer_offline_with_source(core, request_text, expected, f
      'HTTP 404 significa Forbidden.', 'conflict'),
     ('Cosa indica HTTP 404? Aggiungi un esempio.',
      'Un server può nascondere l’esistenza di una risorsa rispondendo con 404.', 'not_verified'),
+    ('Perché il sale non è sparito quando si scioglie nell’acqua? Aggiungi un esempio.',
+     'Quando il sale (cloruro di sodio) entra nell’acqua, le sue molecole si rompono e gli ioni si disperdono.', 'conflict'),
+    ('Cosa succede quando il sale si scioglie in acqua? Aggiungi un esempio.',
+     'Quando il sale si scioglie, gli ioni sodio e cloruro si separano dal cristallo e si disperdono nell’acqua.', 'partially_supported'),
 ])
 def test_factual_review_separates_conflicts_support_and_scope(core, question, draft, expected):
     from allma_model.core.learning_insights import response_origin

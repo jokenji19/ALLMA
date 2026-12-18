@@ -36,20 +36,26 @@ def response_origin(metadata, valid=True):
             return {'kind':'incomplete','label':'Ricerca senza riscontro','detail':detail}
         generation=meta.get('generation') if isinstance(meta.get('generation'),dict) else {}
         guard=meta.get('output_guard') if isinstance(meta.get('output_guard'),dict) else {}
-        reason=generation.get('status') or guard.get('reason')
+        reason=guard.get('reason') or generation.get('status')
         failures={
             'vision_unavailable':('Analisi della foto non riuscita','Puoi allegare di nuovo la foto e riprovare con Qwen.'),
             'dialogue_repetition':('Risposta da rielaborare','Il tentativo riproponeva una domanda o un contenuto già affrontato.'),
             'insufficient_progress':('Risposta da rielaborare','Il tentativo non aggiungeva quanto richiesto.'),
             'cancelled':('Risposta interrotta','L’elaborazione è stata annullata. Il tentativo non viene appreso.'),
             'inference_error':('Errore di elaborazione','Si è verificato un errore durante la generazione.'),
+            'empty_answer':('Nessuna risposta dal modello','L’elaborazione è terminata senza produrre un testo utilizzabile.'),
+            'internal_commentary':('Richiesta ancora aperta','Il tentativo descriveva come rispondere, lasciando la domanda senza risposta.'),
+            'instruction_echo':('Richiesta ancora aperta','Il tentativo ripeteva le indicazioni ricevute.'),
+            'repetition':('Risposta ripetitiva','Il testo si ripeteva prima di arrivare a una conclusione utilizzabile.'),
+            'format_mismatch':('Formato incompleto','Il modello non ha completato la risposta nel formato richiesto.'),
+            'unbacked_source_claim':('Fonte mancante','Il tentativo citava una fonte che non risulta consultata.'),
             'context_limit':('Testo troppo lungo per il modello','Dividi il testo in parti più brevi o indica il passaggio da elaborare.'),
             'budget_exhausted':('Limite di elaborazione','La generazione ha raggiunto il limite senza una risposta utilizzabile.'),
             'required_answer_incomplete':('Conclusione incompleta','L’elaborazione si è fermata prima di una risposta completa nel formato richiesto.'),
             'reasoning_answer_type':('Conclusione da precisare','Il testo non forniva il tipo di risposta richiesto.'),
             'reasoning_precision':('Precisione da chiarire','Il testo attribuiva al risultato una precisione maggiore di quella delle premesse.'),
             'subject_mismatch':('Risposta non validata','Il tentativo non distingueva correttamente le persone o le esperienze descritte.'),
-            'identity_conflict':('Risposta non validata','Il tentativo non rispettava l’identità di ALLMA.'),
+            'identity_conflict':('Identità incoerente nella risposta','Il tentativo ha confuso ALLMA con il modello che usa per rispondere.'),
             'unsupported_personal_claim':('Risposta non validata','Il tentativo attribuiva ad ALLMA un’esperienza personale senza riscontro.'),
             'validation_unavailable':('Controllo non disponibile','Non è stato possibile completare i controlli richiesti.'),
         }
@@ -66,6 +72,48 @@ def response_origin(metadata, valid=True):
     if source == 'vision_model':
         return {'kind': 'vision_model', 'label': 'Dalla foto · sul dispositivo',
                 'detail': 'Qwen ha interpretato l’immagine allegata. Alcuni dettagli possono essere incerti.'}
+    decision = meta.get('decision') or {}
+    if decision.get('source') in ('procedure_learning', 'qualitative_learning'):
+        return {'kind': 'computation', 'label': 'Verifica in chat',
+                'detail': 'ALLMA confronta le ipotesi con i risultati riportati in questa verifica.'}
+    if decision.get('source') == 'qualitative_rule':
+        expression = decision.get('expression')
+        detail = 'ALLMA ha applicato la regola confermata sui casi riportati in chat.'
+        if expression:
+            detail += f' Condizione «{expression}».'
+        return {'kind': 'computation', 'label': 'Regola appresa',
+                'detail': detail,
+                'premises': decision['premises']}
+    if decision.get('source') == 'learned_procedure':
+        name = decision['name']
+        if decision.get('outcome') == 'applied':
+            detail = ('ALLMA ha riconosciuto i passaggi descritti nella domanda.'
+                      if decision.get('activation') == 'matched' else
+                      'Calcolo eseguito dalle verifiche del Laboratorio.')
+            if dependency := decision.get('dependency'):
+                detail += f' Riusa {dependency["name"]}, revisione {dependency["revision"]}.'
+            if decision.get('verified_alternative'):
+                detail += ' Alternativa confermata da nuove prove.'
+            if decision.get('user_observations'):
+                detail += ' Procedura verificata sui risultati riportati in chat.'
+            return {'kind': 'computation', 'label': 'Procedura appresa',
+                    'detail': f'{name} · Revisione {decision["revision"]}. {detail}',
+                    'premises': [*decision['inputs'], *decision['verification']]}
+        return {'kind': 'computation', 'label': 'Procedura del Laboratorio',
+                'detail': f'{name} · Richiamo senza generazione del modello.', 'premises': decision['inputs']}
+    if decision.get('source') == 'quantity_sequence':
+        label, detail = {
+            'entailed': ('Calcolo verificato', 'ALLMA ha applicato in ordine le operazioni indicate.'),
+            'approximate': ('Stima dalle premesse', 'Il risultato conserva l’approssimazione della quantità iniziale.'),
+            'interval': ('Intervallo calcolato', 'Il risultato riflette entrambi gli estremi della quantità iniziale.'),
+            'inconsistent': ('Dati in conflitto', 'Una delle operazioni porta la quantità sotto zero.'),
+            'limit': ('Verifica parziale', 'La sequenza supera i limiti del calcolo locale disponibile.'),
+        }.get(decision.get('outcome'), ('Dato da chiarire', 'ALLMA ha indicato il passaggio da chiarire.'))
+        traces = (decision.get('workspace') or {}).get('premises', [])
+        excerpts = [r.get('provenance') or {} for r in traces if isinstance(r, dict)]
+        premises = list(dict.fromkeys(r['text'] for r in excerpts if r.get('source') == 'user_statement'
+                                      and isinstance(r.get('text'), str) and r['text']))[:16]
+        return {'kind': 'computation', 'label': label, 'detail': detail, 'premises': premises}
     if source == 'deduction_clarification':
         return {'kind':'computation','label':'Dato da chiarire',
                 'detail':'ALLMA ha individuato una proprietà o un insieme di valori ancora da specificare.'}
@@ -114,9 +162,15 @@ def response_origin(metadata, valid=True):
     saved = source == 'saved_reference_recall'
     identifier = {'save_id': meta['reference_save_id']} if meta.get('reference_save_id') else {}
     evidence = meta.get('reference_review') or {}
+    if source == 'device_time':
+        return {'kind': 'device', 'label': 'Orologio del dispositivo',
+                'detail': 'Ora locale letta al momento della domanda.'}
+    if source == 'correction_pending_source':
+        return {'kind': 'user_statement', 'label': 'Correzione da verificare',
+                'detail': 'La correzione è collegata alla risposta contestata e attende un riscontro.'}
     if source == 'local_science_reference':
         return {'kind': 'local_science', 'label': 'Da una fonte in ALLMA',
-            'detail': 'Spiegazione preparata a partire dalla fonte indicata e disponibile sul dispositivo.',
+            'detail': 'Risposta basata sulla fonte indicata e disponibile sul dispositivo.',
             'citation': evidence.get('citation')}
     if source == 'research_choices' and isinstance(evidence.get('choices'), dict):
         focus = evidence['choices']

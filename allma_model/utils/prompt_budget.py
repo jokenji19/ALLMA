@@ -2,7 +2,10 @@
 import re
 
 
-def fit_prompt(prompt, tokenize, context_size, completion_budget, reserve=32):
+PROMPT_MARGIN = 32
+
+
+def fit_prompt(prompt, tokenize, context_size, completion_budget, reserve=PROMPT_MARGIN):
     limit = context_size - completion_budget - reserve
     if limit <= 0:
         raise ValueError('Completion budget exceeds context')
@@ -38,3 +41,14 @@ def reasoning_budget(message, complexity, total):
         target = 192
     # Leave at least half the total for the answer; very low energy stays brief.
     return min(target, max(1, total // 2 if total > 192 else total // 3))
+
+
+def context_budget_allowed(state, *, android):
+    """Use spare context for foreground text under the normal power profile."""
+    if state.is_tired or getattr(state, 'is_power_save', False) is True:
+        return False
+    if not android:
+        return True
+    from allma_model.core.system_monitor import current_power_reading, thermal_allows_optional
+    return (current_power_reading(state) and thermal_allows_optional(state)
+            and 0 < state.battery_temp_celsius < 41.5)

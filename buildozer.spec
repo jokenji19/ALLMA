@@ -30,8 +30,8 @@ source.exclude_dirs = tests, bin, venv, test_data, test_documents, tools, .githu
 source.exclude_patterns = license,images/*/*.jpg,tools/*,*.pyc,*.md,*.bak,allma_model.zip,allma_model/allma_diary.json,personality_state.json,beta_test_conversations.json,allma.db,allma_memory.json,conversation_history.db,conversation_history.db.init.lock,allma_settings.json,model_binding.json,notifications.json,allma_modules.db,answer_recall.json,answer_recall.db,answer_recall.db.init.lock,incremental_cache/knowledge_states.json,incremental_cache/knowledge_states.db,incremental_cache/knowledge_states.db.init.lock,data/allma_vectors.db,data/dream_journal.json,data/dream_journal.json.pending.json,data/dream_journal.json.processed.json,message_delivery.json,data/dream_journal.json.reviews.db,cognitive_state.json,allma_diary.json
 
 # (str) Application versioning (method 1)
-version = 0.9.1.86
-android.numeric_version = 102681
+version = 0.9.1.119
+android.numeric_version = 102717
 
 # (list) Application requirements
 # comma separated e.g. requirements = sqlite3,kivy
@@ -82,7 +82,7 @@ android.presplash_color = #FAF9F5
 # (list) Permissions
 android.add_src = libs/android_src
 android.add_aars = libs/sherpa-onnx-1.12.20-arm64.aar, libs/allma-native-manifest.aar
-android.gradle_dependencies = org.jetbrains.kotlin:kotlin-stdlib:1.9.25
+android.gradle_dependencies = com.google.ai.edge.litertlm:litertlm-android:0.19.1
 android.add_gradle_repositories = flatDir { dirs 'libs' }
 android.add_resources = assets/android/drawable/ic_allma_notification.xml:drawable/ic_allma_notification.xml, assets/android/xml/allma_backup_rules.xml:xml/allma_backup_rules.xml, assets/android/xml/allma_extraction_rules.xml:xml/allma_extraction_rules.xml
 android.add_assets = startup_ui.py:startup/startup_ui.py, assets/web/images/startup-connection.png:startup/assets/web/images/startup-connection.png, assets/web/fonts/Inter-Regular.ttf:startup/assets/web/fonts/Inter-Regular.ttf, assets/web/fonts/Inter-LICENSE.txt:startup/assets/web/fonts/Inter-LICENSE.txt

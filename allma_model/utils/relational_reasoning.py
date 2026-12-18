@@ -336,7 +336,7 @@ def _continue_request(message, history, engines):
     engine = engines.get(decision.get('source'))
     pending = decision.get('source') == 'mixed_relations' and decision.get('outcome') in (
         'missing_property', 'missing_domain', 'undetermined')
-    if not pending and not _REVISION.fullmatch(message.strip()):
+    if not pending and decision.get('source') != 'quantity_sequence' and not _REVISION.fullmatch(message.strip()):
         return None
     request = decision.get('reasoning_request')
     revisions = decision.get('reasoning_revisions')
@@ -357,10 +357,12 @@ def _integrated_reply(message, history):
     if len(message) > _MAX_REQUEST:
         return None
     from .quantitative_reasoning import parse_equation, revise_equation, solve_equation
+    from .quantity_sequence import parse_sequence, revise_sequence, solve_sequence
 
     engines = {
         'mixed_relations': (_parse_mixed, _revise_mixed, _solve_mixed),
         'linear_equation': (parse_equation, revise_equation, solve_equation),
+        'quantity_sequence': (parse_sequence, revise_sequence, solve_sequence),
     }
     for source, (parse, _, render) in engines.items():
         if problem := parse(message):
@@ -381,8 +383,12 @@ def _integrated_reply(message, history):
         'workspace': problem.workspace.trace(proof), **details,
         'premise_coverage': 'complete_for_this_interpretation',
     }
-    grounded_source = ('deduction_clarification' if outcome in ('missing_property', 'missing_domain') else
+    grounded_source = ('deduction_clarification' if outcome in (
+                           'missing_property', 'missing_domain', 'missing_amount', 'missing_base',
+                           'ambiguous_revision', 'uncertain_range') else
                        'deduction_limit' if outcome == 'limit' else 'verified_deduction')
+    if source == 'quantity_sequence' and outcome == 'entailed':
+        grounded_source = 'verified_calculation'
     return (answer, grounded_source, list(dict.fromkeys(r.source or r.text for r in proof))), decision
 
 

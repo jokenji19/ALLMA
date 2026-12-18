@@ -9,7 +9,7 @@ import tempfile
 
 from . import native_backend as native
 
-SOURCE_COMMIT='0c1e57098bba43ac29e6e3b677cdceebdd22334f'
+SOURCE_COMMIT='8642541b255bfb5dc39cd351a178be09013a55d6'
 RPC_SHA256='60f7d28f535a3bb589e44073d1c092015682b73cbe994cdbcc132d2624a5c00a'
 PROFILE='sm8750-hexagon-v79-decider-q4km-20261024'
 _registries=set()
@@ -39,7 +39,8 @@ def prepare_runtime(directory, cache_root, *, soc=None, driver_reader=rpc_digest
         metadata=json.loads((directory/'allma_runtime.json').read_text())
         cpu=native.BackendChoice(reason='decision_cpu',
                                 device_ids=() if metadata.get('explicit_devices') is True else None)
-        if (metadata.get('runtime_id')!='allma-cpu-opencl-hexagon-v3'
+        ggml = native.load_cpu_runtime(directory, load, dynamic=metadata.get('dynamic_backends') is True)
+        if (metadata.get('runtime_id')!='allma-cpu-opencl-hexagon-b11960'
                 or metadata.get('python_version')!='0.3.36'
                 or metadata.get('explicit_devices') is not True):
             return cpu
@@ -78,12 +79,6 @@ def prepare_runtime(directory, cache_root, *, soc=None, driver_reader=rpc_digest
             os.environ['GGML_HEXAGON_VERBOSE']='0'
             os.environ['GGML_HEXAGON_PROFILE']='0'
             with guard.operation('register'):
-                native._load(directory/'libggml-base.so',load)
-                native._load(directory/'libggml-cpu.so',load)
-                ggml=native._load(directory/'libggml.so',load)
-                if str(directory) not in native._cpu_registries:
-                    native._register(ggml,directory/'libggml-cpu.so')
-                    native._cpu_registries.add(str(directory))
                 if str(host) not in _registries:
                     library=native._load(host,load,global_symbols=False)
                     initialize=library.ggml_backend_hexagon_reg

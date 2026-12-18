@@ -116,10 +116,15 @@ def history_content(message):
     return message.content
 
 
+_QUOTED_SPEECH = re.compile(r'`[^`]*`|"[^"\n]*"|«[^»]*»|“[^”]*”|「[^」]*」')
+
+
 def identity_conflict(text):
-    # Only self introductions, never global replacements of names in a story.
+    # Keep names quoted after a self-introduction while excluding quoted speech.
     text = text.replace('**', '').replace('__', '')
-    plain = re.sub(r'\s+', ' ', text).strip()
+    unquoted = _QUOTED_SPEECH.sub(lambda match: match[0] if re.search(
+        r'(?:mi chiamo|il mio nome [èe])\s+$', text[:match.start()], re.I) else ' ', text)
+    plain = re.sub(r'\s+', ' ', unquoted).strip()
     for match in re.finditer(r"(?:^|[.!?]\s+)(?:ciao[,!]\s*)?(?:mi chiamo|il mio nome [èe])\s+[\"'«]?([^\s,.!?;:»\"]+)", plain, re.I):
         if match.group(1).upper() != ORIGIN.name:
             return True
@@ -128,7 +133,6 @@ def identity_conflict(text):
             return True
     # The backend cannot identify itself as the host. Keep descriptions of a
     # component and dialogue explicitly presented as a quotation out of this check.
-    unquoted = re.sub(r'\x60[^\x60]*\x60|"[^"]*"|«[^»]*»|“[^”]*”|「[^」]*」', ' ', text)
     return bool(_BACKEND_AS_IDENTITY.search(unquoted))
 
 
@@ -167,7 +171,7 @@ def unsupported_personal_claim(text, request):
     """Conservative output gate; creative roleplay is not an autobiographical claim."""
     if re.search(r'\b(?:scrivi|inventa|racconta|crea)\b.*\b(?:racconto|storia|dialogo|personaggio|poesia)\b', request, re.I):
         return False
-    plain = re.sub(r'\s+', ' ', text.replace('**', '')).strip()
+    plain = re.sub(r'\s+', ' ', _QUOTED_SPEECH.sub(' ', text.replace('**', ''))).strip()
     return bool(re.search(
         r"\b(?:sto creando|sto scrivendo|ho sempre amato|ho vissuto|ho visitato|"
         r"sono nat[oa]|mi piace|preferisco|dormo|sogno|abbiamo visitato|"

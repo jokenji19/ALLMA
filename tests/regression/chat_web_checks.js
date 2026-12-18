@@ -22,18 +22,24 @@ async function runChatChecks() {
         window.streamChunk('Dettagli di prova', true, 101);
         const details = chatContainer.querySelector('.reasoning-container');
         const header = details.querySelector('.reasoning-header');
-        check(!details.classList.contains('open') && header.getAttribute('aria-expanded') === 'false', 'Dettagli chiusi durante lo streaming');
+        const disclosure = details.querySelector('.reasoning-disclosure');
+        check(!details.classList.contains('open') && header.getAttribute('aria-expanded') === 'false' &&
+            header.getAttribute('aria-controls') === disclosure.id && disclosure.inert, 'Ragionamento chiuso e collegato al pulsante');
+        check(details.dataset.phase === 'thinking' && !details.querySelector('.generation-timer').hidden, 'Fase e tempo visibili');
         toggleReasoning(header);
-        check(details.classList.contains('open') && header.getAttribute('aria-expanded') === 'true', 'Dettagli apribili da pulsante accessibile');
+        check(details.classList.contains('open') && !disclosure.inert &&
+            header.getAttribute('aria-expanded') === 'true', 'Appunti apribili da pulsante accessibile');
         toggleReasoning(header);
         window.streamChunk('Prima frase disponibile. ', false, 101);
         await new Promise(resolve => setTimeout(resolve, 150));
         check(chatContainer.textContent.includes('Prima frase disponibile.'), 'Risposta visibile prima della fine del backend');
+        check(details.dataset.phase === 'answering', 'La scheda distingue il ragionamento dalla scrittura');
         check(!drainTimer && !isDraining, 'Nessun ciclo di rendering durante il silenzio del modello');
         window.streamChunk('Seconda frase. ', false, 101);
         window.streamChunk('Bozza provvisoria lunga', false, 101);
         window.endStream('**Risposta finale**', 101);
         check(chatContainer.textContent.includes('Risposta finale') && !chatContainer.textContent.includes('Bozza'), 'Testo finale autorevole');
+        check(details.dataset.phase === 'done', 'Stato finale della scheda conservato');
         check(messageInput.disabled, 'Invio attende il rilascio del backend');
         window.turnFinished(101);
         check(!messageInput.disabled, 'Invio riabilitato dopo fine turno');

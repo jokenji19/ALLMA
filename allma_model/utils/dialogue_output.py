@@ -9,8 +9,9 @@ import hashlib
 import re
 
 from .output_contract import requested_contract, requested_sentence_count, sentence_count
+from .conversation_opening import greeting_prefix
 
-VERSION = 3
+VERSION = 4
 _REQUESTS_ANALYSIS = re.compile(
     r'\b(?:prompt|istruzioni|controll[oi]|validazion\w*|verifiche|ragionamento|'
     r'come ragioni|come rispondi|perché hai|perche hai|why did you|how do you|'
@@ -41,16 +42,21 @@ class Projection:
                 'factual_verification': False}
 
 
-def project_answer(text, request, continuity=None):
+def project_answer(text, request, continuity=None, *, opening=True):
+    greetings = []
+    while opening and text and (intro := greeting_prefix(text, request)):
+        greetings.append(hashlib.sha256(intro[0].strip().encode()).hexdigest())
+        text = text[intro.end():].lstrip()
+    reasons = ('unsolicited_greeting',) if greetings else ()
     if not text or _REQUESTS_ANALYSIS.search(request) or requested_contract(request) == 'json':
-        return Projection(text)
+        return Projection(text, tuple(greetings), reasons)
     scaffold = []
     if continuity is not None and continuity.continuation:
         while match := _CONTINUATION_SCAFFOLD.match(text):
             scaffold.append(hashlib.sha256(match[0].strip().encode()).hexdigest())
             text = text[match.end():]
     if not text or sentence_count(text) is None:
-        return Projection(text, tuple(scaffold), ('continuation_scaffold',) if scaffold else ())
+        return Projection(text, tuple(greetings + scaffold), reasons + (('continuation_scaffold',) if scaffold else ()))
     # Only complete sentences with conventional boundaries are eligible. Mixed
     # factual/technical clauses remain intact for normal output validation.
     removed, spans = [], []
@@ -66,8 +72,8 @@ def project_answer(text, request, continuity=None):
     for begin, end in spans:
         result.append(text[start:begin]); start = end
     result.append(text[start:])
-    reasons = (('continuation_scaffold',) if scaffold else ()) + (('internal_commentary',) if removed else ())
-    projection = Projection(''.join(result).strip(), tuple(scaffold + removed), reasons)
+    reasons += (('continuation_scaffold',) if scaffold else ()) + (('internal_commentary',) if removed else ())
+    projection = Projection(''.join(result).strip(), tuple(greetings + scaffold + removed), reasons)
     return _remove_reasked_checkin(projection,request,continuity)
 
 

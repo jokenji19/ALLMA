@@ -149,6 +149,8 @@ def backend_status(core):
     wrapper = getattr(core, '_llm', None)
     info = getattr(wrapper, 'backend_info', None)
     qwen = dict(info) if isinstance(info, dict) else {'kind': 'not_loaded', 'reason': 'not_loaded'}
+    if wrapper is None and getattr(core, '_procedure_model_off_probe', False) is True:
+        qwen['reason'] = 'procedure_probe_off'
     runtime = getattr(core, 'decision_runtime', None)
     engine = getattr(runtime, '_engine', None)
     info = getattr(engine, 'backend_info', None)

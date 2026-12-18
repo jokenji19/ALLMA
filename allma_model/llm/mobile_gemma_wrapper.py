@@ -24,6 +24,7 @@ from .model_catalog import MODELS, model_info
 _DEFAULT_MODEL_NAME = MODELS['qwen35_2b']['filename']
 
 class MobileGemmaWrapper:
+    engine_name = 'llama.cpp'
     """
     Carica Gemma 2 2B (GGUF) e genera testo usando llama.cpp.
     Ottimizzato per Android/Mobile.
@@ -270,7 +271,9 @@ class MobileGemmaWrapper:
         answer_contract=None,
         top_k=None,
         min_p=None,
-        native_prompt=False
+        native_prompt=False,
+        answer_sentence_limit=None,
+        use_context_budget=False,
     ) -> str:
         """
         Genera testo dato un prompt.
@@ -310,8 +313,8 @@ class MobileGemmaWrapper:
             import time
             from allma_model.ui.render_budget import gpu_render_budget
             lock_started = time.perf_counter()
-            with self.inference_lock, gpu_render_budget(
-                    enabled=getattr(self, 'backend_info', {}).get('kind') == 'opencl'), CPUCancellation(self, cancel_event) as native_cancel:
+            opencl = getattr(self, 'backend_info', {}).get('kind') == 'opencl'
+            with self.inference_lock, gpu_render_budget(enabled=opencl), CPUCancellation(self, cancel_event) as native_cancel:
                 lock_wait_ms = (time.perf_counter()-lock_started)*1000
                 prepare_started = time.perf_counter()
                 check_cancelled(cancel_event)
@@ -346,7 +349,7 @@ class MobileGemmaWrapper:
                     use_prefix_state_cache = False
 
                     hybrid = getattr(getattr(self, 'binding', None), 'architecture', '') in {'qwen35', 'qwen35moe'}
-                    if conversation_id and hasattr(self.llm, "set_cache") and not hybrid:
+                    if conversation_id and hasattr(self.llm, "set_cache") and not (hybrid or opencl):
                         from llama_cpp import LlamaCache
                         conv = str(conversation_id)
                         prev_prefix = self._conv_cache_prefix.get(conv)
@@ -385,18 +388,13 @@ class MobileGemmaWrapper:
                     logging.info(f"[MobileGemma] Dynamic max_tokens={max_tokens} (ctx={self.n_ctx}, prompt={prompt_token_count} tokens)")
                     self.last_generation["max_tokens"] = max_tokens
                     self.last_generation["prompt_tokens"] = int(prompt_token_count)
-                else:
-                    try:
-                        self.last_generation["prompt_tokens"] = int(len(self.llm.tokenize(prompt.encode("utf-8"))))
-                    except Exception:
-                        pass
-
-                from allma_model.utils.prompt_budget import fit_prompt
+                from allma_model.utils.prompt_budget import PROMPT_MARGIN, fit_prompt
                 # Reserve enough context for both reasoning and final answer. Do not
                 # silently cut the current question when old history fills the window.
+                native_tokens = None
                 if native_prompt:
                     native_tokens = self.llm.tokenize(prompt.encode('utf-8'), add_bos=False, special=True)
-                    if len(native_tokens) > self.n_ctx-max_tokens-32:
+                    if len(native_tokens) > self.n_ctx - max_tokens - PROMPT_MARGIN:
                         raise ValueError('Prepared native prompt exceeds context')
                     removed_turns = 0
                     prompt_count = len(native_tokens)
@@ -406,11 +404,20 @@ class MobileGemmaWrapper:
                 self.last_generation['history_turns_removed'] = removed_turns
                 self.last_generation['prompt_tokens'] = prompt_count
 
+                context_limit = self.n_ctx if use_context_budget and native_prompt else None
+                if context_limit is not None:
+                    self.last_generation.update(planned_completion=max_tokens, budget_source='native_window',
+                                                context_tokens=context_limit)
+                    max_tokens = context_limit - prompt_count
+                    self.last_generation['max_tokens'] = max_tokens
+
                 logging.info(f"[MobileGemma] Generating response (Stream={stream_mode}, Seed={random_seed})")
                 grammar = None
                 if answer_contract:
-                    from allma_model.utils.output_contract import native_grammar
-                    grammar = native_grammar(answer_contract)
+                    from .native_backend import use_native_answer_grammar
+                    if use_native_answer_grammar():
+                        from allma_model.utils.output_contract import native_grammar
+                        grammar = native_grammar(answer_contract)
                 self.last_generation['answer_contract'] = answer_contract
                 self.last_generation['answer_grammar_active'] = grammar is not None
                 self.last_generation['prompt_prepare_ms'] = (time.perf_counter()-prepare_started)*1000
@@ -441,18 +448,27 @@ class MobileGemmaWrapper:
                 generation_llm = self.llm
                 if native_prompt:
                     from .model_binding import NativeCompletion
-                    generation_llm = NativeCompletion(self.llm)
+                    generation_llm = NativeCompletion(self.llm, fresh_context=opencl,
+                                                      cancel_event=cancel_event if opencl else None)
                 if thought_budget is not None and prompt.rstrip().endswith('<think>'):
                     from allma_model.utils.generation_budget import bounded_completion
                     output = bounded_completion(generation_llm, prompt, llm_kwargs, thought_budget,
-                                                callback, cancel_event, allow_repetition=allow_repetition, answer_grammar=grammar)
+                                                callback, cancel_event, allow_repetition=allow_repetition,
+                                                answer_grammar=grammar, answer_sentence_limit=answer_sentence_limit,
+                                                prompt_token_ids=native_tokens, context_limit=context_limit)
                     self.last_generation.update(output['budget_meta'])
+                    if opencl and native_prompt:
+                        self.last_generation['opencl_reused_tokens'] = generation_llm.reused_tokens
+                        self.last_generation['detokenization_tokens_saved'] = generation_llm.detokenization_tokens_saved
                     stream_mode = False  # callbacks were delivered by the bounded iterator
                 else:
                     from allma_model.utils.repetition_guard import completion_with_compat
                     if grammar is not None:
                         llm_kwargs['grammar'] = grammar
-                    output = completion_with_compat(generation_llm, prompt, llm_kwargs)
+                    if context_limit is not None:
+                        self.last_generation['answer_budget'] = max_tokens
+                    output = completion_with_compat(generation_llm, prompt if native_tokens is None else native_tokens,
+                                                    llm_kwargs)
 
                 if stream_mode:
                     full_text = ""
@@ -497,7 +513,7 @@ class MobileGemmaWrapper:
                                 except Exception:
                                     pass
                             candidate = full_text + token
-                            loop = None if allow_repetition else repetition_start(candidate)
+                            loop = None if allow_repetition else repetition_start(candidate, checked_prefix=len(full_text))
                             if loop is not None:
                                 full_text = candidate[:loop]
                                 self.last_generation['finish_reason'] = 'repetition'
@@ -514,6 +530,8 @@ class MobileGemmaWrapper:
                     finally:
                         if hasattr(output, 'close'):
                             output.close()
+                    if opencl and native_prompt:
+                        self.last_generation['detokenization_tokens_saved'] = generation_llm.detokenization_tokens_saved
                     check_cancelled(cancel_event)
                     try:
                         self.last_generation["completion_tokens"] = int(len(self.llm.tokenize(generated_text.encode("utf-8"))))

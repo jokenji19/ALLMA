@@ -18,6 +18,8 @@ class WebViewBridge:
         self._closed = False
         self._poll_event = None
         self._poll_inflight = False
+        self._last_consumed_poll = None
+        self._completed_stream = None
         self._web_permission_lock = threading.Lock()
         self._web_permission_write = 0
         from allma_model.ui.stream_delivery import StreamDelivery
@@ -69,9 +71,22 @@ class WebViewBridge:
                     return
                 # value is a JSON string from JS, e.g., '"Hello"' or 'null'
                 # print(f"POLL RESULT: {value}")
-                if value and value != 'null' and value != 'None':
+                if isinstance(value, str) and value not in ('', 'null', 'None') and len(value) <= 768 * 1024:
                     try:
+                        import json
                         from allma_model.ui.bridge_protocol import decode_poll
+                        frame = json.loads(value)
+                        if isinstance(frame, list) and len(frame) == 3:
+                            page, sequence, payload = frame
+                            if not isinstance(page, str) or type(sequence) is not int or sequence < 1:
+                                return
+                            last = self.bridge._last_consumed_poll
+                            self.bridge.call_js_function('ackPending', f'{json.dumps(page)}, {sequence}')
+                            if last and page == last[0] and sequence <= last[1]:
+                                return
+                            # The JS queue keeps the event until it receives this acknowledgement.
+                            self.bridge._last_consumed_poll = (page, sequence)
+                            value = json.dumps(payload, ensure_ascii=False)
                         clean_val = decode_poll(value)
                         if clean_val:
                             effective_val = clean_val
@@ -111,6 +126,21 @@ class WebViewBridge:
                                 if action == 'identity_3d_assets':
                                     self.bridge.handle_identity_3d_assets(effective_val.get('request'))
                                     return
+                                if action in ('experience_lab_status', 'experience_lab_run',
+                                              'experience_lab_reuse', 'experience_lab_review', 'experience_lab_replace'):
+                                    self.bridge.handle_experience_lab(action)
+                                    return
+                                if action in ('experience_dialogue_status', 'experience_dialogue_send',
+                                              'experience_dialogue_reset'):
+                                    self.bridge.handle_experience_lab(action, effective_val.get('text'))
+                                    return
+                                if action in ('experience_procedure_status', 'experience_procedure_run',
+                                              'experience_procedure_run_conditional', 'experience_procedure_run_composition',
+                                              'experience_procedure_verify', 'experience_procedure_reuse',
+                                              'experience_procedure_review', 'experience_procedure_apply',
+                                              'experience_procedure_suspend_source', 'experience_procedure_revalidate'):
+                                    self.bridge.handle_experience_lab(action, effective_val)
+                                    return
                                 if action == 'avatar_configure':
                                     self.bridge.handle_avatar_configuration(effective_val.get('presentation'), effective_val.get('request_id'))
                                     return
@@ -133,8 +163,10 @@ class WebViewBridge:
                                 if action == 'copy_message':
                                     self.bridge.copy_message(effective_val.get('id'), effective_val.get('text'))
                                     return
-                                if action in ('list_models', 'apply_model'):
-                                    self.bridge.handle_model_action(action, effective_val.get('key'), effective_val.get('request'))
+                                if action in ('active_model', 'list_models', 'apply_model', 'disable_model', 'download_model', 'pause_model',
+                                              'import_model', 'delete_model'):
+                                    self.bridge.handle_model_action(action, effective_val.get('key'),
+                                        effective_val.get('request'), effective_val.get('backend'))
                                     return
                                 if action == 'read_battery_power':
                                     self.bridge.handle_battery_power(effective_val.get('request'))
@@ -149,7 +181,7 @@ class WebViewBridge:
                                         return
                                     self.bridge.benchmark_running = True
                                     profile = effective_val.get('profile', 'quick')
-                                    if profile not in ('quick', 'historical', 'extended', 'comparison', 'reasoning', 'support', 'support_roles', 'support_reasoning', 'support_natural', 'operational', 'tool_learning', 'relational', 'perception', 'context_fit', 'context_inference', 'delivery_inference', 'reasoning_diagnostic', 'reasoning_followup', 'reasoning_validation', 'learning_evolution', 'long_session', 'energy_comparison', 'runtime_followup', 'turn_reasoning', 'turn_revision', 'checkin', 'public_references', 'internet_chat', 'memory_recovery', 'recall_storage', 'incremental_storage', 'long_history', 'preservation', 'idle_runtime', 'learning_storage', 'goal_continuity', 'goal_planning', 'plan_experience', 'plan_transfer', 'plan_review', 'plan_comparison', 'dialogue_recovery', 'dialogue', 'growth', 'decider', 'memory', 'memory_contract', 'memory_recall', 'memory_lifecycle', 'memory_personal', 'memory_dialogue', 'greeting', 'greeting_closure', 'personality', 'personality_feedback'):
+                                    if profile not in ('quick', 'historical', 'extended', 'comparison', 'reasoning', 'support', 'support_roles', 'support_reasoning', 'support_natural', 'operational', 'tool_learning', 'relational', 'perception', 'engine_comparison', 'context_fit', 'context_inference', 'delivery_inference', 'reasoning_diagnostic', 'reasoning_followup', 'reasoning_validation', 'learning_evolution', 'long_session', 'energy_comparison', 'runtime_followup', 'turn_reasoning', 'turn_revision', 'checkin', 'public_references', 'internet_chat', 'memory_recovery', 'recall_storage', 'incremental_storage', 'long_history', 'preservation', 'idle_runtime', 'learning_storage', 'goal_continuity', 'goal_planning', 'plan_experience', 'plan_transfer', 'plan_review', 'plan_comparison', 'dialogue_recovery', 'dialogue', 'growth', 'decider', 'memory', 'memory_contract', 'memory_recall', 'memory_lifecycle', 'memory_personal', 'memory_dialogue', 'greeting', 'greeting_closure', 'personality', 'personality_feedback'):
                                         profile = 'quick'
                                     print("🧪 UI Trigger: Starting Benchmark...")
                                     
@@ -203,6 +235,9 @@ class WebViewBridge:
                                             elif profile == 'perception':
                                                 from reliability_android import AndroidPerceptionRun
                                                 bench = AndroidPerceptionRun()
+                                            elif profile == 'engine_comparison':
+                                                from allma_model.llm.engine_benchmark import EngineComparisonRun
+                                                bench = EngineComparisonRun()
                                             elif profile == 'context_fit':
                                                 from allma_model.llm.context_diagnostics import ContextFitRun
                                                 bench = ContextFitRun()
@@ -499,6 +534,8 @@ class WebViewBridge:
                     js += '\n' + f.read()
                 with open(os.path.join(base_path, 'learning_ui.js'), 'r') as f:
                     js += '\n' + f.read()
+                with open(os.path.join(base_path, 'experience_lab_ui.js'), 'r') as f:
+                    js += '\n' + f.read()
                 with open(os.path.join(base_path, 'personality_portrait.js'), 'r') as f:
                     js += '\n' + f.read()
                 with open(os.path.join(base_path, 'identity_3d.js'), 'r') as f:
@@ -516,12 +553,6 @@ class WebViewBridge:
                 window.msgQueue = window.msgQueue || [];
                 window.allmaNativeClipboard = true;
                 window.allmaNativeStartup = true;
-                // API called by UI
-                function sendMessage(text) {
-                     window.msgQueue.push(text);
-                     // Visual confirmation
-                     // console.log("ALLMA_DEBUG: Enqueue " + text);
-                }
                 window.pyBridge = {
                     postMessage: function(text) {
                         window.msgQueue.push(text);
@@ -534,8 +565,16 @@ class WebViewBridge:
                     }
                 };
                 
+                const bridgePage = Date.now().toString(36) + Math.random().toString(36).slice(2);
+                let bridgeSequence = 1;
                 window.fetchPending = function() {
-                    return window.msgQueue.shift() || null;
+                    return window.msgQueue.length ? [bridgePage, bridgeSequence, window.msgQueue[0]] : null;
+                };
+                window.ackPending = function(page, sequence) {
+                    if (page === bridgePage && sequence === bridgeSequence && window.msgQueue.length) {
+                        window.msgQueue.shift();
+                        bridgeSequence++;
+                    }
                 };
                 
                 // BENCHMARK TRIGGER (v0.58 DEBUG)
@@ -770,6 +809,8 @@ class WebViewBridge:
                 self.reveal_startup()
             if self.is_android and self.webview is not None:
                 self.call_js_function('brainVisibility', 'true')
+                if self._completed_stream is not None:
+                    self.call_js_function('turnFinished', self._completed_stream[1])
                 self._start_polling()
 
     def close(self):
@@ -783,6 +824,10 @@ class WebViewBridge:
         if getattr(self,'backup_controller',None):self.backup_controller.close()
         if getattr(self, 'photo_controller', None):
             self.photo_controller.close()
+        if getattr(self, '_model_import', None):
+            self._model_import.close()
+        if getattr(self, '_model_manager', None):
+            self._model_manager.pause_download()
         self._closed = True
         if self.is_android:
             from android.runnable import run_on_ui_thread
@@ -808,9 +853,13 @@ class WebViewBridge:
             self.webview.evaluateJavascript(code, callback)
 
     def _poll_js(self, dt):
-        if not self.running or not self.webview or not self.poll_callback or self._poll_inflight:
+        from time import monotonic
+        if not self.running or not self.webview or not self.poll_callback:
             return
-        self._poll_inflight = True
+        now = monotonic()
+        if self._poll_inflight and now - self._poll_inflight < 4:
+            return
+        self._poll_inflight = now
             
         from android.runnable import run_on_ui_thread
         
@@ -897,6 +946,28 @@ class WebViewBridge:
         self.call_js_function('receiveAvatarConfiguration', json.dumps(result))
         if result['ok']:
             self.handle_brain_activity()
+
+    def handle_experience_lab(self, action, text=None):
+        if not hasattr(self, '_experience_lab'):
+            from allma_model.ui.experience_lab_controller import ExperienceLabController
+            directory = self.core.procedure_store_dir.parent
+            self._experience_lab = ExperienceLabController(
+                directory, lambda state: self.call_js_function('receiveExperienceLab', json.dumps(state)),
+                lambda state: self.call_js_function('receiveExperienceDialogue', json.dumps(state)),
+            )
+        if action.startswith('experience_dialogue_'):
+            self._experience_lab.handle_dialogue(action, text)
+        elif action.startswith('experience_procedure_'):
+            def publish_procedure():
+                state = self._experience_lab.handle_procedures(action, text)
+                self.call_js_function('receiveProcedureExperiment', json.dumps(state))
+
+            if action in ('experience_procedure_run_composition', 'experience_procedure_revalidate'):
+                threading.Thread(target=publish_procedure, name='ALLMA-ProcedureComparison', daemon=True).start()
+            else:
+                publish_procedure()
+        else:
+            self._experience_lab.handle(action)
 
     def handle_personality_snapshot(self, request):
         if type(request) is not int or not 0 < request < 2**31:
@@ -1012,10 +1083,23 @@ class WebViewBridge:
             'ttft_ms', 'first_model_answer_ms', 'first_answer_ms', 'generation_ms',
             'delivery_mode', 'delivery_reason', 'reasoning_budget', 'reasoning_tokens',
             'reasoning_truncated', 'temperature', 'backend', 'prompt_tokens', 'finish_reason',
-            'answer_budget', 'working_context', 'history_turns_removed',
+            'answer_tokens', 'answer_budget', 'working_context', 'history_turns_removed',
+            'planned_completion', 'max_tokens', 'budget_source', 'context_tokens',
         ) if key in generation}
+        terminal = (final_content, generation.get('status'), plan_review, origin, timing)
         self.call_js_function('endStream', ', '.join(map(json.dumps, (
-            final_content, request_id, generation.get('status'), plan_review, origin, timing))))
+            final_content, request_id, *terminal[1:]))))
+        return terminal
+
+    def finish_turn(self, request_id, terminal):
+        if terminal is None:
+            from allma_model.core.learning_insights import response_origin
+            generation = {'status': 'inference_error'}
+            terminal = ('', generation['status'], None, response_origin({'generation': generation}, False), {})
+        args = f'{request_id}, {json.dumps(terminal)}'
+        if self._completed_stream is None or request_id > self._completed_stream[0]:
+            self._completed_stream = (request_id, args)
+        self.call_js_function('turnFinished', args)
 
     def update_voice_internal_state(self, payload):
         if not self.webview:
@@ -1056,6 +1140,8 @@ class WebViewBridge:
             runtime = getattr(self.core, 'decision_runtime', None)
             payload = ({'error':'Attendi il caricamento di ALLMA.'} if runtime is None else
                        runtime.configure(enabled) if action == 'set_decider' else runtime.status())
+            if runtime is not None and action == 'set_decider' and enabled is True:
+                self.core.preload_decider()
         except Exception:
             payload = dict(runtime.status() if runtime is not None else {},
                            error='Non sono riuscita a salvare la preferenza del decisore.')
@@ -1131,7 +1217,7 @@ class WebViewBridge:
             logging.warning('System notification unavailable')
             return False
 
-    def handle_model_action(self, action, key=None, request=None):
+    def handle_model_action(self, action, key=None, request=None, backend=None):
         """Never hash/download/load a GGUF on the UI thread."""
         if request is not None and (type(request) is not int or not 0 < request < 2**31):
             return
@@ -1147,26 +1233,76 @@ class WebViewBridge:
         if not hasattr(self, '_model_manager'):
             from allma_model.llm.model_manager import ModelManager
             self._model_manager = ModelManager(core)
+        manager = self._model_manager
+
+        def publish_active_model(dt):
+            if not self._closed and not getattr(core, '_model_switching', False):
+                active = json.dumps(manager.active_model(), ensure_ascii=False)
+                core_only = json.dumps(getattr(core, '_llm_disabled', False) is True)
+                self.execute_js('window.modelUI?.updateActive(' + active + ',' + core_only + ')')
+
+        if action == 'active_model':
+            Clock.schedule_once(publish_active_model)
+            return
+        if action == 'pause_model':
+            manager.pause_download()
+            return
         def notify(payload):
             if self._closed:
                 return
             js = 'if(window.modelUI) window.modelUI.update(' + json.dumps(
                 dict(payload, request=request), ensure_ascii=False) + ')'
             Clock.schedule_once(lambda dt: self.execute_js(js))
+        last_progress = 0.
+        def progress(payload):
+            nonlocal last_progress
+            now = time.monotonic()
+            if (payload.get('phase') not in ('download', 'importing') or now-last_progress >= .25
+                    or payload.get('progress') in (0, 1)):
+                last_progress = now
+                notify(payload)
+
+        def finish(message=None, error=None):
+            if action in ('apply_model', 'disable_model'):
+                Clock.schedule_once(publish_active_model)
+            if error is not None:
+                notify({'phase': 'error', 'error': error})
+            else:
+                notify(dict(phase='ready', message=message, **manager.snapshot()))
+
+        if action == 'import_model':
+            if not self.is_android:
+                finish(error='L’importazione da Documenti è disponibile nell’app Android.')
+                return
+            if not isinstance(key, str) or key not in manager.downloader.models:
+                finish(error='Scegli un modello dal catalogo.')
+                return
+            if not hasattr(self, '_model_import'):
+                from allma_model.ui.model_import import ModelImport
+                self._model_import = ModelImport(manager)
+            self._model_import.choose(key, progress, finish)
+            return
+
         def work():
-            last_progress = [0.]
-            def progress(payload):
-                now = time.monotonic()
-                if payload.get('phase') != 'download' or now-last_progress[0] >= .25 or payload.get('progress') == 1:
-                    last_progress[0] = now
-                    notify(payload)
             try:
+                message = None
                 if action == 'apply_model':
-                    self._model_manager.apply(key, progress)
+                    result = manager.apply(key, progress, backend, installed_only=True)
+                    if result.get('changed'):
+                        message = 'Modello aggiornato.'
                     self.notify_event('model')
-                notify(dict(phase='ready', **self._model_manager.snapshot()))
+                elif action == 'disable_model':
+                    manager.disable(progress)
+                    message = 'ALLMA Core attivo.'
+                elif action == 'download_model':
+                    message = manager.download(key, progress)
+                    if message == 'Modello verificato e pronto.':
+                        self.notify_event('model')
+                elif action == 'delete_model':
+                    message = manager.delete(key)
+                finish(message=message)
             except Exception as exc:
-                notify({'phase':'error', 'error': str(exc)})
+                finish(error=str(exc))
         threading.Thread(target=work, daemon=True, name='ModelChoice').start()
 
     def update_benchmark_ui(self, current, total, text):

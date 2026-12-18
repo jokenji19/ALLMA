@@ -1,0 +1,59 @@
+[
+  {
+    "id": "gettoni",
+    "experience": "gettoni",
+    "type": "stimulus",
+    "source": {"kind": "dataset", "ref": "esempio-gettoni"},
+    "data": {"text": "In una vaschetta ci sono 12 gettoni. Ne vengono tolti 4.", "context": "Inventario sintetico del laboratorio"}
+  },
+  {
+    "id": "prima-lettura",
+    "experience": "gettoni",
+    "type": "interpretation",
+    "source": {"kind": "model", "ref": "modello-simulato"},
+    "data": {
+      "conclusion": "Restano 9 gettoni.",
+      "relations": [{"subject": "vaschetta", "predicate": "gettoni_rimasti", "object": 9, "premises": ["gettoni"]}]
+    }
+  },
+  {
+    "id": "conteggio",
+    "experience": "gettoni",
+    "type": "outcome",
+    "source": {"kind": "observer", "ref": "osservatore-sintetico"},
+    "data": {"interpretation": "prima-lettura", "action": "Contare i gettoni rimasti nella vaschetta", "result": "8 gettoni"}
+  },
+  {
+    "id": "riscontro",
+    "experience": "gettoni",
+    "type": "evidence",
+    "source": {"kind": "dataset", "ref": "chiave-sintetica-gettoni"},
+    "data": {"text": "Il conteggio dopo la rimozione è 8. La differenza fra 12 e 4 è 8."}
+  },
+  {
+    "id": "verifica-prima",
+    "experience": "gettoni",
+    "type": "assessment",
+    "source": {"kind": "human", "ref": "valutatore-sintetico"},
+    "data": {"interpretation": "prima-lettura", "verdict": "error", "evidence": ["riscontro"], "reason": "La conclusione diverge dal riscontro di un gettone."}
+  },
+  {
+    "id": "correzione",
+    "experience": "gettoni",
+    "type": "interpretation",
+    "source": {"kind": "local", "ref": "rilettura-simulata"},
+    "data": {
+      "revises": "prima-lettura",
+      "reason": "Il conteggio e le quantità iniziali portano allo stesso valore.",
+      "conclusion": "Restano 8 gettoni.",
+      "relations": [{"subject": "vaschetta", "predicate": "gettoni_rimasti", "object": 8, "premises": ["gettoni", "conteggio", "riscontro"]}]
+    }
+  },
+  {
+    "id": "verifica-correzione",
+    "experience": "gettoni",
+    "type": "assessment",
+    "source": {"kind": "human", "ref": "valutatore-sintetico"},
+    "data": {"interpretation": "correzione", "verdict": "success", "evidence": ["riscontro"], "reason": "La nuova conclusione corrisponde al riscontro."}
+  }
+]

@@ -7,6 +7,7 @@ from .dialogue_continuity import wellbeing_question
 from .chat_signals import NON_ASCII_STOPS
 from .source_claims import unbacked_source_claim
 from .dialogue_output import project_answer
+from .conversation_opening import greeting_prefix
 
 _STREAM_BOUNDARY = re.compile(
     rf'[.!?]+(?=\s)|[{NON_ASCII_STOPS}]+\ufe0f?(?=[^{NON_ASCII_STOPS}\ufe0e\ufe0f])')
@@ -24,10 +25,12 @@ class AnswerStream:
         self.removed_intro = False
         self.sentence_limit = sentence_limit
         self.preview_sentences = 0
+        self.allow_repetition = requested_repetition(request)
 
     def feed(self, text, final=False):
         if self.rejected:
             return
+        checked_prefix = len(self.observed)
         self.observed += text
         if unbacked_source_claim(self.observed):
             self.rejected = True
@@ -37,11 +40,15 @@ class AnswerStream:
             self.rejected = True
             self.pending = ''
             return
-        if not requested_repetition(self.request) and repetition_start(self.observed) is not None:
+        if not self.allow_repetition and repetition_start(self.observed, checked_prefix=checked_prefix) is not None:
             self.rejected = True
             self.pending = ''
             return
         self.pending += text
+        if not self.emitted:
+            while intro := greeting_prefix(self.pending, self.request):
+                self.removed_intro = True
+                self.pending = self.pending[intro.end():].lstrip()
         if self.continuity:
             if self.continuity.repeated_continuation_prefix(self.observed):
                 self.rejected = True
@@ -79,7 +86,7 @@ class AnswerStream:
                 self.rejected = True
                 self.pending = ''
                 break
-            projection = project_answer(chunk, self.request)
+            projection = project_answer(chunk, self.request, opening=not self.emitted)
             if projection.removed:
                 self.removed_intro = self.removed_intro or not self.emitted
                 if not projection.text:

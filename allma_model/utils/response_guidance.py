@@ -34,3 +34,32 @@ def correction_language(message):
 
 def is_explicit_correction(message):
     return correction_language(message) is not None
+
+
+_DENIAL = {
+    'it': r'\bnon (?:ha(?: mai)?|aveva|fu|era|è(?: stat[oa])?|sono|erano)\b',
+    'en': r'\b(?:(?:never|did not|didn.t) \w+|(?:is|was|were|are) not)\b',
+    'es': r'\b(?:nunca|no (?:ha|es|fue|era|son))\b',
+}
+_NON_ASSERTION = re.compile(r'^(?:se|forse|supponiamo|immagina|if|perhaps|imagine|si|quizá) |[?¿"«“\x60]', re.I)
+_COMMON = frozenset('mai stato stata aveva hanno molto prima dopo questo quella alla dalla dell della degli dalle '
+                    'never their those which these former have been were does esta estaba nunca'.split())
+
+
+def contextual_denial(message, previous):
+    """A short denial of the preceding answer, based on shared claim words."""
+    text = (message or '').strip().casefold()
+    if not text or len(text) > 400 or not previous or _NON_ASSERTION.search(text):
+        return None
+    before = previous.casefold()
+    # Compare content after the negation with the preceding answer. Shared
+    # subject names alone do not establish that the same claim is disputed.
+    for language, pattern in _DENIAL.items():
+        match = re.search(pattern, text)
+        if match:
+            terms = {word for word in re.findall(r'[^\W\d_]+', text[match.end():])
+                     if len(word) >= 4 and word not in _COMMON}
+            words = set(re.findall(r'[^\W\d_]+', before))
+            if len(terms & words) >= 2 and len(terms & words) * 2 >= len(terms):
+                return language
+    return None
