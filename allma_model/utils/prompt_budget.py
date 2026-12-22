@@ -4,6 +4,13 @@ import re
 
 PROMPT_MARGIN = 32
 
+_REASONING_CHECKS = tuple(re.compile(pattern, re.I) for pattern in (
+    r'\b(?:verifica|verificare|controlla|check|verify|valida|vérifie|prüfe|teste)\b',
+    r'\b(?:dimostra|deduci|ragiona|confronta|prove|deduce|compare|compara|comparez|vergleiche)\b',
+    r'\b(?:vincoli|requisiti|scenari|alternative|eccezioni|constraints|requirements|assumptions|alternatives|'
+    r'exceptions|restricciones|alternativas|contraintes|alternativen|alternativas)\b',
+))
+
 
 def fit_prompt(prompt, tokenize, context_size, completion_budget, reserve=PROMPT_MARGIN):
     limit = context_size - completion_budget - reserve
@@ -39,6 +46,13 @@ def reasoning_budget(message, complexity, total):
         target = 32
     if complexity == 'COMPLEX' and re.search(r'\b(?:dimostra|deduci|ragiona|passo per passo|step by step)\b', message, re.I):
         target = 192
+    # Increase the ceiling for a task with both an analysis and explicit
+    # checks or constraints. A lengthy description alone keeps its budget.
+    if complexity == 'COMPLEX':
+        from .conversation_language import conversation_text
+        premise = conversation_text(message)
+        if sum(bool(check.search(premise)) for check in _REASONING_CHECKS) >= 2:
+            target = 256
     # Leave at least half the total for the answer; very low energy stays brief.
     return min(target, max(1, total // 2 if total > 192 else total // 3))
 

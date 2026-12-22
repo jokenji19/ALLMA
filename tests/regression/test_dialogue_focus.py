@@ -170,7 +170,8 @@ def test_actual_general_question_frame_and_followup_skip_personal_retrieval(core
         assert reply.is_valid
         assert 'La ricerca nei ricordi non ha trovato' not in core._llm.generate.call_args.kwargs['prompt']
     memory.assert_not_called()
-    assert core.decision_runtime.route.call_args_list[0].args[0] == task_content(QUESTION)
+    core.decision_runtime.route.assert_called_once()
+    assert core.decision_runtime.route.call_args.args[0].startswith('Quindi la Luna')
     assert QUESTION in [m.content for m in core.conversational_memory.messages]
     assert reply.metadata['dialogue_state']['mode'] == 'confirmation'
 

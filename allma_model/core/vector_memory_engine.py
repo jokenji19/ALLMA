@@ -394,7 +394,7 @@ class VectorMemoryEngine:
         return reconcile(self,records,touched,default=default,guard=guard)
 
     def search(self, user_id, query, top_k=5, use_expansion=True,
-               allowed_roles=None, exclude_query_replays=False):
+               allowed_roles=None, exclude_query_replays=False, *, conversation_id=None):
         if not query.strip() or top_k <= 0:
             return []
         # Revision, scores and selected sources share one SQLite read snapshot.
@@ -402,10 +402,10 @@ class VectorMemoryEngine:
             connection.execute('BEGIN')
             self._refresh_index(connection)
             return self._search_snapshot(connection,user_id,query,top_k,
-                use_expansion,allowed_roles,exclude_query_replays)
+                use_expansion,allowed_roles,exclude_query_replays,conversation_id)
 
     def _search_snapshot(self, connection, user_id, query, top_k,
-                         use_expansion, allowed_roles, exclude_query_replays):
+                         use_expansion, allowed_roles, exclude_query_replays, conversation_id=None):
         variants = QueryExpander.expand(query) if use_expansion else [query]
         ids, max_scores = self._incremental.score(user_id, variants)
         if not ids:
@@ -444,6 +444,8 @@ class VectorMemoryEngine:
                 if not isinstance(metadata,dict):
                     continue
                 if allowed_roles is not None and (metadata.get('role') not in allowed_roles or metadata.get('is_valid') is False):
+                    continue
+                if conversation_id is not None and metadata.get('conversation_id') != conversation_id:
                     continue
                 if metadata.get('revoked') is True or metadata.get('status') in ('revoked','superseded'):
                     continue

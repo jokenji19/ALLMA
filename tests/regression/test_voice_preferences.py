@@ -19,8 +19,18 @@ def test_voice_preferences_survive_reload_in_existing_archive(tmp_path):
     manager=ModuleStateManager(str(tmp_path/'modules.db'))
     options={'language':'auto','voice':'if_sara','allow_service_fallback':True}
     VoicePreferences(manager).update(options)
-    assert VoicePreferences(manager).options==options
+    assert VoicePreferences(manager).options=={**options, 'rate':1, 'continuous':False}
     assert voice_options({'allow_service_fallback':'true','voice':'unknown'})==voice_options()
+
+
+def test_supertonic_remains_an_explicit_voice_preference(tmp_path):
+    manager = ModuleStateManager(str(tmp_path/'modules.db'))
+    assert VoicePreferences(manager).options['voice'] == 'automatic'
+    VoicePreferences(manager).update({'voice': 'supertonic_3'})
+    assert VoicePreferences(manager).options['voice'] == 'supertonic_3'
+    assert VoicePreferences(manager).options['rate'] == 1.05
+    assert voice_options({'voice': 'supertonic_3', 'rate': 1.0})['rate'] == 1.0
+    assert voice_options({'voice': 'if_sara'})['rate'] == 1.0
 
 
 def test_corrupted_voice_preferences_remain_untouched(tmp_path):

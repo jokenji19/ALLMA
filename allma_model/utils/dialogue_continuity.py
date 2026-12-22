@@ -5,8 +5,28 @@ import hashlib
 from .chat_signals import QUESTION_MARKS, read_chat_signals
 from .dialogue_recovery import dialogue_history, explanation_request, unanswered_attempt
 
-POLICY_VERSION = 6
+POLICY_VERSION = 8
 _CONTINUE = re.compile(r'^(?:continua|prosegui|completa)(?: la risposta precedente| dal punto| da dove| senza ripetere|$)')
+_REVISION_CUE = re.compile(
+    r"\b(?:fall[oa] (?:ancora )?pi[uù]|rendil[oa] pi[uù]|mantieni lo stesso tono|"
+    r"(?:keep|make) it (?:a bit |a little )?(?:shorter|warmer|lighter|more|less)|"
+    r"keep (?:the )?same tone|garde(?:z)? le m[eê]me ton|fais (?:plus court|plus simple)|"
+    r"mant[eé]n el mismo tono|hazlo m[aá]s (?:breve|natural)|"
+    r"behalte den ton bei|mach es (?:etwas )?k[uü]rzer)\b", re.I)
+_REVISION_PREFIX = re.compile(
+    r"^\s*(?:correzione|rettifica|anzi|correction|rectification|corrección|korrektur)\s*[:,]", re.I)
+
+_IMPLICIT_REVISION = re.compile(
+    r"^(?:anzi|in realtà|volevo dire|actually|i meant|en fait|je voulais dire|en realidad|quise decir)"
+    r"\s*[,:]?\s+(?=(?:[^.!?]{0,80}\b(?:prima|dopo|solo|before|after|only|avant|après|"
+    r"antes|después|s[oó]lo)\b|(?:saranno|sono|it['’]ll be|it will be|ser[aá]n)\s+"
+    r"(?:\d+|[^.!?\s]+[.!?])|\d+\s*(?:[.!?,]|$)))", re.I)
+
+
+def revision_request(message):
+    from .conversation_language import conversation_text
+    text = conversation_text(message)
+    return bool(_REVISION_PREFIX.match(text) or _IMPLICIT_REVISION.match(text) or _REVISION_CUE.search(text))
 
 
 def task_content(message):
@@ -102,6 +122,8 @@ class DialogueContinuity:
         history = dialogue_history(history)
         pending = unanswered_attempt(attempts)
         self.message = message
+        from .conversation_thread import ConversationThread
+        self.thread = ConversationThread.read(message, history)
         self.chat_signals = read_chat_signals(message)
         self.correction = bool(re.search(
             r'\b(?:già chiesto|già risposto|ti ho risposto|te l ho (?:detto|già detto)|'
@@ -144,6 +166,8 @@ class DialogueContinuity:
         self.same_request = _same_request(message, self.previous_question, self.chat_signals)
         self.confirmation = bool((self.previous_answer or pending) and _confirmation(message))
         self.subject_clarification = bool((self.previous_answer or pending) and _clarifies_subject(message))
+        self.revision = bool(self.previous_answer and self.previous_question
+                             and revision_request(message))
         continue_request = _CONTINUE.match(normalized(message))
         self.continuation = bool(self.previous_answer and continue_request)
         # Failed assistant text is not evidence, but a failed attempt exists.
@@ -179,6 +203,7 @@ class DialogueContinuity:
         self.task_content = task_content(message)
         self.mode = ('correction' if self.factual_correction or self.correction else
                      'subject_clarification' if self.subject_clarification else
+                     'revision' if self.revision else
                      'confirmation' if self.confirmation else 'repeat' if self.allow_repeat else
                      'continuation' if self.continuation else 'retry' if self.retry_after_failure else
                      'elaboration' if (self.previous_answer or pending) and (
@@ -202,7 +227,7 @@ class DialogueContinuity:
         self.preceding_questions = questions(self.previous_answer) if pending_context else ()
         self.question_task = self.checkin_task
         if (self.question_task is None and self.mode in ('request','retry')
-                and self.chat_signals.reaction != 'question_marks'):
+                and self.chat_signals.reaction != 'question_marks' and not self.thread.breaks_pending_question):
             self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'
@@ -277,6 +302,10 @@ class DialogueContinuity:
 
     def hold_prefix(self, answer):
         """Buffer a matching prefix until divergence; do not leak a full duplicate."""
+        if self.thread.cue:
+            from .dialogue_output import hold_conversational_opening
+            if hold_conversational_opening(answer, self.message) or not self.thread.usable_reaction(answer):
+                return True
         return (self.irrelevant_arithmetic(answer) or
                 (self.check_duplicate and self.previous.startswith(normalized(answer))))
 
@@ -285,22 +314,25 @@ class DialogueContinuity:
             return (('La richiesta precedente non ha ricevuto una risposta utilizzabile: riprendi la richiesta attuale, '
                      'senza discutere gli avvisi tecnici. ' if self.retry_after_failure else '')
                     + quantity_guidance(self.message))
-        text = ('Continua il dialogo dal messaggio attuale: usa le risposte già date '
-                'dall’utente, evita di riaprire il saluto e di riproporre domande già soddisfatte. '
-                'Non aggiungere orario, batteria o stato tecnico se non sono pertinenti alla richiesta.')
+        text = ('Riprendi il filo del discorso e usa i dettagli già dati dall’utente. '
+                'Evita di ripetere saluti, domande risolte o informazioni di sistema fuori tema.')
         if self.answered_checkin:
             text += ' Non reiterare domande sul benessere già affrontate nei turni recenti.'
         if self.confirmation:
             text += ' L’utente chiede conferma: verifica il punto proposto e confermalo o correggilo, motivando solo ciò che serve.'
         if self.subject_clarification:
             text += ' L’utente precisa ciò che intendeva: segui il tema precisato nel messaggio attuale.'
+        if self.revision:
+            text += (' Applica la modifica al testo precedente e conserva destinatario, scopo e dettagli compatibili. '
+                     'Collega un valore implicito al dato che cambia, conservandone l’unità. '
+                     'Dopo la correzione, verifica insieme i vincoli che restano. Tieni separati i casi ipotetici.')
         if self.mode == 'provide_details':
             text += ' L’utente specifica la domanda dopo il chiarimento: affronta ora il contenuto indicato.'
         if self.mode == 'elaboration':
-            text += ' Aggiungi una spiegazione o un esempio pertinente al punto precedente.'
+            text += ' Nell’ampliamento aggiungi una spiegazione o un esempio pertinente al punto precedente.'
         if self.retry_after_failure:
             text += ' La richiesta è ripetuta dopo un tentativo non riuscito: rispondi alla richiesta attuale, senza interpretarla come una correzione o un cambio di argomento.'
-        if re.search(r'\b(?:solo quest[oi]|altro|approfondisci|spieg(?:a|are) meglio|più dettagli|piu dettagli)\b', normalized(self.message)):
+        if self.mode == 'elaboration' and self.avoid_reuse:
             text += (' L’utente chiede un ampliamento: aggiungi elementi pertinenti o chiarisci i limiti, '
                      'non ricopiare l’elenco o la risposta precedente.')
         if self.factual_correction:

@@ -14,14 +14,15 @@ def bridge(monkeypatch, motion=True):
     tree=ast.parse(source.read_text())
     cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='WebViewBridge')
     methods=[n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name in ('reveal_startup','resume')]
-    env={'json':json}
+    env={'json':json,'Clock':Mock()}
     monkeypatch.setitem(sys.modules,'android',SimpleNamespace())
     monkeypatch.setitem(sys.modules,'android.runnable',SimpleNamespace(run_on_ui_thread=lambda fn:fn))
     monkeypatch.setitem(sys.modules,'startup_ui',SimpleNamespace(native_motion_allowed=lambda:motion))
     exec(compile(ast.Module(body=methods,type_ignores=[]),str(source),'exec'),env)
     view=SimpleNamespace(_closed=False,running=True,_startup_revealed=False,_startup_ready=False,
                          _startup_reveal_event=Mock(),webview=Mock(),_evaluate_js=Mock(),is_android=True,
-                         call_js_function=Mock(),_start_polling=Mock(),_completed_stream=None)
+                         call_js_function=Mock(),_start_polling=Mock(),_completed_stream=None,
+                         _resume_workflows=Mock())
     view.reveal_startup=MethodType(env['reveal_startup'],view)
     view.resume=MethodType(env['resume'],view)
     return view

@@ -85,16 +85,17 @@ def test_native_lifecycle_explicitly_suspends_and_resumes_viewer():
     source=Path(__file__).resolve().parents[2]/'allma_model/ui/webview_bridge.py'
     cls=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='WebViewBridge')
     methods=[n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name in ('pause','resume')]
-    env={};exec(compile(ast.fix_missing_locations(ast.Module(body=methods,type_ignores=[])),str(source),'exec'),env)
+    env={'Clock':Mock()};exec(compile(ast.fix_missing_locations(ast.Module(body=methods,type_ignores=[])),str(source),'exec'),env)
     poll=Mock();bridge=SimpleNamespace(is_android=True,webview=object(),_closed=False,
         running=True,_poll_event=poll,call_js_function=Mock(),_start_polling=Mock(),_stream_delivery=Mock(),
-        _completed_stream=None)
+        _completed_stream=None,_resume_workflows=Mock())
     env['pause'](bridge)
     assert bridge.running is False and bridge._poll_event is None
     poll.cancel.assert_called_once()
     bridge._stream_delivery.clear.assert_called_once()
     bridge.call_js_function.assert_called_with('brainVisibility','false')
     env['resume'](bridge)
+    env['Clock'].schedule_once.assert_called_once_with(bridge._resume_workflows, .5)
     assert bridge.running is True
     bridge.call_js_function.assert_called_with('brainVisibility','true')
     bridge._start_polling.assert_called_once()

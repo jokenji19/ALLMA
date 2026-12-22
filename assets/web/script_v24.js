@@ -42,7 +42,7 @@ function photoAction(action) {
     window.pyBridge.postMessage(JSON.stringify({type: 'action', action}));
 }
 
-window.photoState = function ({state, text, token, preview}) {
+window.photoState = function ({state, text, token, preview, source}) {
     photoStatus = state;
     photoToken = state === 'attached' ? token : null;
     const image = document.getElementById('composer-photo-preview');
@@ -50,7 +50,8 @@ window.photoState = function ({state, text, token, preview}) {
     else image.removeAttribute('src');
     image.hidden = !photoToken;
     document.getElementById('composer-photo-status').hidden = state === 'idle';
-    document.getElementById('composer-photo-text').textContent = photoToken ? 'Foto allegata' : (text || '');
+    const label = {schermo: 'Fotogramma allegato', fotocamera: 'Scatto allegato', documento: 'PDF · prima pagina'}[source] || 'Foto allegata';
+    document.getElementById('composer-photo-text').textContent = photoToken ? label : (text || '');
     document.getElementById('composer-photo-download').hidden = state !== 'needs_download';
     document.getElementById('composer-photo-clear').hidden = !photoToken;
     updateComposer();
@@ -1164,7 +1165,7 @@ window.enterVoiceScreen = function () {
         VoiceFX.setMicRequested(false);
         const transcript = document.getElementById('voice-text');
         if (transcript) transcript.textContent = "";
-        window.updateVoiceAnswer('Sono qui. Tocca il microfono e parliamo.');
+        window.updateVoiceAnswer('');
 
         // Also ensure Mic is active on Python side if not already
         if (window.pyBridge) {
@@ -1179,6 +1180,8 @@ window.enterVoiceScreen = function () {
 
 window.leaveVoiceScreen = function () {
     console.log("Closing Voice Mode");
+    const preferences = document.getElementById('voice-preferences-dialog');
+    if (preferences?.open) preferences.close();
     const overlay = document.getElementById('voice-overlay');
     if (overlay) {
         overlay.classList.remove('active');
@@ -1205,7 +1208,7 @@ window.updateVoiceAnswer = function (text) {
 window.updateVoiceText = function (text) {
     const el = document.getElementById('voice-text');
     if (el) el.textContent = text;
-    if (text && VoiceFX.isActive()) window.updateVoiceAnswer('Ti ascolto. La risposta apparirà qui.');
+    if (text && VoiceFX.isActive() && VoiceFX.getState() === 'listening') window.updateVoiceAnswer('');
     if (VoiceFX.isActive()) {
         VoiceFX.bump(0.35);
     }
@@ -1242,7 +1245,10 @@ window.toggleMic = function () {
 window.closePanel = function () { if (window.appNav) window.appNav.back(); };
 window.openPanel = function (name) { if (window.appNav) window.appNav.go(name); };
 window.openVoiceMode = function () { if (window.appNav) window.appNav.go('voice'); };
-window.closeVoiceMode = function () { if (window.appNav && window.appNav.current === 'voice') window.appNav.back(); };
+window.closeVoiceMode = function () {
+    if (window.closeInlineVoice?.()) return;
+    if (window.appNav && window.appNav.current === 'voice') window.appNav.back();
+};
 
 // --- TEMPERATURE MONITORING SYSTEM ---
 
@@ -2368,23 +2374,34 @@ window.switchView = function (viewName) { if (window.appNav) window.appNav.go(vi
 window.updateVoiceState = function(payload) {
     if (!VoiceFX.isActive()) return;
     const actual = payload?.state || 'idle';
-    const visual = {permission:'idle', starting:'idle', recognizing:'thinking', error:'idle', ready:'idle'}[actual] || actual;
+    const visual = {permission:'idle', starting:'idle', synthesizing:'thinking', recognizing:'thinking', error:'idle', ready:'idle'}[actual] || actual;
     VoiceFX.setState(visual);
+    if (visual !== 'listening') document.getElementById('voice-orb')?.style.removeProperty('--voice-energy');
     VoiceFX.setMicRequested(actual === 'listening' || actual === 'starting');
     const label = document.getElementById('voice-status');
     if (label) label.textContent = payload?.message || {idle:'Tocca il microfono per parlare.', listening:'Ti ascolto…', starting:'Attivo il microfono…', thinking:'Sto elaborando…', speaking:'Sto parlando…', recognizing:'Trascrivo…'}[actual] || 'Attendi…';
-    const footer = document.querySelector('#voice-overlay .voice-footer');
-    if (footer) footer.textContent = actual === 'listening' ? 'Tocca per terminare l’ascolto' :
-        (actual === 'thinking' || actual === 'speaking') ? 'Tocca per interrompere' : 'Tocca il microfono per parlare';
     const button = document.getElementById('voice-mic-btn');
     if (button) {
         button.disabled = actual === 'permission' || actual === 'recognizing';
-        button.classList.toggle('is-stop', actual === 'thinking' || actual === 'speaking');
-        button.setAttribute('aria-label', actual === 'thinking' || actual === 'speaking' ? 'Interrompi' : 'Microfono');
+        const stoppable = ['thinking', 'synthesizing', 'speaking'].includes(actual);
+        button.classList.toggle('is-stop', stoppable);
+        button.setAttribute('aria-label', stoppable ? 'Interrompi' :
+            actual === 'listening' ? 'Termina ascolto' : 'Avvia il microfono');
     }
 };
-window.updateVoiceLevel = function(level) { if (VoiceFX.isActive()) VoiceFX.bump(Math.max(0, Math.min(1, Number(level)))); };
+let voiceLevelLastPaint = 0;
+window.updateVoiceLevel = function(level) {
+    if (!VoiceFX.isActive()) return;
+    const amplitude = Math.max(0, Math.min(1, Number(level) || 0));
+    VoiceFX.bump(amplitude);
+    const now = performance.now();
+    if (VoiceFX.getState() === 'listening' && now - voiceLevelLastPaint >= 42) {
+        voiceLevelLastPaint = now;
+        document.getElementById('voice-orb')?.style.setProperty('--voice-energy', amplitude.toFixed(2));
+    }
+};
 window.hideVoiceMode = function() {
+    if (window.closeInlineVoice?.()) return;
     if (window.appNav && window.appNav.current === 'voice') window.appNav.back();
     else VoiceFX.deactivate();
 };

@@ -27,6 +27,7 @@ def flow(core,native):
     tree=ast.parse((ROOT/'allma_model/ui/chat_view.py').read_text())
     cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='ChatView')
     names={'submit_message','process_message','set_voice_mode','toggle_voice_listening',
+           '_cancel_microphone_handoff','_listen_after_playback',
            'suspend_voice','_on_voice_language','_on_stt_state','_on_tts_state','_voice_state'}
     methods=[n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name in names]
     namespace={'Thread':Thread,'GenerationCancelled':GenerationCancelled,'check_cancelled':check_cancelled}

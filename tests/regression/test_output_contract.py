@@ -72,6 +72,19 @@ def test_literal_layout_ignores_quoted_commands_and_keeps_code_intact():
     assert layout.render(code[:-3]) == (code[:-3], False)
 
 
+def test_numbered_layout_uses_top_level_numbers_when_action_labels_are_nested():
+    from allma_model.utils.output_contract import requested_layout
+
+    layout = requested_layout('Numera i tre passaggi in questo ordine: raccolta, revisione e consegna.')
+    answer = ('1. Raccogliere\nAzione: avvia la raccolta.\nEsempio: riunisci le note.\n\n'
+              '2. Revisione\nAzione: controlla le date.\nEsempio: correggi un refuso.\n\n'
+              '3. Consegna\nAzione: invia il documento.\nEsempio: condividi il file.')
+    expected = answer.replace('1. Raccogliere', '1. Raccolta')
+    assert layout.render(answer) == (expected, True)
+    reordered = answer.replace('3. Consegna', '4. Consegna')
+    assert layout.render(reordered) == (reordered, False)
+
+
 def test_user_experience_is_not_an_assistant_biography():
     request='Sono felice per il nuovo lavoro e preoccupata per il primo giorno.'
     assert borrowed_user_experience('Sono felice per il nuovo lavoro e preoccupata.',request)

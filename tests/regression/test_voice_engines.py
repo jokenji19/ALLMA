@@ -78,10 +78,13 @@ def native(monkeypatch):
     tts.getVoice.return_value = None
     tts.getMaxSpeechInputLength.return_value = 100
     tts.speak.return_value = 0
+    focus = Mock()
+    focus.acquire.return_value = True
     classes = {'org.kivy.android.PythonActivity':SimpleNamespace(mActivity=Mock()),
                'android.speech.SpeechRecognizer':Recognizer, 'android.os.Build$VERSION':SimpleNamespace(SDK_INT=34),
                'android.content.Intent':lambda _:Mock(), 'android.speech.RecognizerIntent':RI,
                'org.allma.voice.TtsProgressListener':lambda events:events,
+               'org.allma.voice.VoiceFocus':lambda app, events:focus,
                'android.speech.tts.TextToSpeech':lambda *args:tts,
                'java.util.Locale':Locale,'android.os.Bundle':dict,
                'java.lang.String':lambda text:SimpleNamespace(text=text)}
@@ -96,7 +99,8 @@ def native(monkeypatch):
     for module in (stt_engine,tts_engine):
         monkeypatch.setattr(module,'platform','android')
         monkeypatch.setattr(module,'Clock',Clock)
-    return SimpleNamespace(stt=stt_engine, tts=tts_engine, recognizer=Recognizer, permission=permission, backend=tts, clock=Clock, classes=classes)
+    return SimpleNamespace(stt=stt_engine, tts=tts_engine, recognizer=Recognizer, permission=permission,
+                           backend=tts, clock=Clock, classes=classes, focus=focus)
 
 
 def test_permission_is_requested_once_and_denial_does_not_retry(native):
@@ -310,6 +314,12 @@ def test_natural_voice_loads_java_on_ui_but_verifies_assets_off_ui(native,monkey
         assert active['ui'], 'Application JNI classes must load on Android UI thread'
         return backend
     native.classes['org.allma.voice.KokoroVoice']=create
+    focus = Mock()
+    focus.acquire.return_value = True
+    def create_focus(*args):
+        assert active['ui'], 'Audio focus JNI must also load on the Android UI thread'
+        return focus
+    native.classes['org.allma.voice.VoiceFocus']=create_focus
     engine=native.tts.TTSEngine()
     def ui(fn):
         active['ui']=True
@@ -332,6 +342,61 @@ def test_natural_voice_loads_java_on_ui_but_verifies_assets_off_ui(native,monkey
     assert not engine.is_speaking
     engine.close()
     backend.close.assert_called_once()
+
+
+def test_automatic_voice_prepares_the_local_model_without_speaking(native, monkeypatch):
+    import threading
+    thread = Mock(side_effect=lambda target, **kwargs: SimpleNamespace(start=target))
+    monkeypatch.setattr(threading, 'Thread', thread)
+    backend = Mock()
+    native.classes['org.allma.voice.KokoroVoice'] = lambda: backend
+    engine = native.tts.TTSEngine()
+    engine.voice_pack = SimpleNamespace(ready=True, verify=lambda: '/verified/voice')
+    engine.voice_choice = 'automatic'
+    engine.prepare_voice('it-IT')
+    backend.prepare.assert_called_once_with('/verified/voice')
+    backend.speak.assert_not_called()
+    assert not engine.playback_pending
+    engine.prepare_voice('fr-FR')
+    backend.prepare.assert_called_once()
+
+
+def test_automatic_prefers_the_installed_supertonic_and_keeps_language_fallbacks(native):
+    engine = native.tts.TTSEngine()
+    engine.voice_pack = SimpleNamespace(ready=True)
+    engine.supertonic_pack = SimpleNamespace(ready=True)
+    engine.voice_choice = 'automatic'
+    assert engine._natural_choice('it-IT') == ('supertonic_3', engine.supertonic_pack, 'it')
+    assert engine._natural_choice('ko-KR') == ('supertonic_3', engine.supertonic_pack, 'ko')
+    assert engine._natural_choice('zh-CN') is None
+    engine.supertonic_pack.ready = False
+    assert engine._natural_choice('it-IT') == ('if_sara', engine.voice_pack, 'it')
+    engine.voice_choice = 'android'
+    assert engine._natural_choice('it-IT') is None
+
+
+def test_supertonic_uses_its_own_pack_and_passes_the_selected_language(native, monkeypatch):
+    import threading
+    thread = Mock(side_effect=lambda target, **kwargs: SimpleNamespace(start=target))
+    monkeypatch.setattr(threading, 'Thread', thread)
+    backend = Mock()
+    native.classes['org.allma.voice.KokoroVoice'] = lambda: backend
+    engine = native.tts.TTSEngine()
+    engine.voice_pack = Mock()
+    engine.supertonic_pack = SimpleNamespace(ready=True, verify=Mock(return_value='/verified/supertonic'))
+    engine.voice_choice = 'supertonic_3'
+    assert engine._natural is None
+
+    engine.prepare_voice('fr-FR')
+    backend.prepareSupertonic.assert_called_once_with('/verified/supertonic')
+    backend.speakSupertonic.assert_not_called()
+    assert engine.speak('Bonjour.', {'language': 'fr-FR', 'rate': .95})
+    assert backend.speakSupertonic.call_args.args[:5] == ('/verified/supertonic', 'Bonjour.', 'fr', 0, .95)
+    engine.voice_pack.verify.assert_not_called()
+
+    engine.prepare_voice('zh-CN')
+    backend.prepareSupertonic.assert_called_once()
+    assert engine._natural_choice('zh-CN') is None
 
 
 def test_language_inventory_rejects_missing_local_model_without_recording(native):

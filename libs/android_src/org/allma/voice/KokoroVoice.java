@@ -9,6 +9,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import com.k2fsa.sherpa.onnx.*;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,23 +34,68 @@ public final class KokoroVoice {
     private void releaseEngine() {
         if (engine != null) { engine.release(); engine = null; directory = null; }
     }
-    private void initialize(String folder) {
+    private void initialize(String folder, boolean supertonic) {
         if (engine != null && folder.equals(directory)) return;
         releaseEngine();
-        OfflineTtsKokoroModelConfig kokoro = new OfflineTtsKokoroModelConfig();
-        kokoro.setModel(folder + "/model.int8.onnx");
-        kokoro.setVoices(folder + "/voices.bin");
-        kokoro.setTokens(folder + "/tokens.txt");
-        kokoro.setDataDir(folder + "/espeak-ng-data");
-        kokoro.setLang("it");
         OfflineTtsModelConfig model = new OfflineTtsModelConfig();
-        model.setKokoro(kokoro); model.setNumThreads(2); model.setProvider("cpu"); model.setDebug(false);
+        if (supertonic) {
+            OfflineTtsSupertonicModelConfig voice = new OfflineTtsSupertonicModelConfig(
+                folder + "/duration_predictor.int8.onnx", folder + "/text_encoder.int8.onnx",
+                folder + "/vector_estimator.int8.onnx", folder + "/vocoder.int8.onnx",
+                folder + "/tts.json", folder + "/unicode_indexer.bin", folder + "/voice.bin");
+            model.setSupertonic(voice);
+        } else {
+            OfflineTtsKokoroModelConfig kokoro = new OfflineTtsKokoroModelConfig();
+            kokoro.setModel(folder + "/model.int8.onnx");
+            kokoro.setVoices(folder + "/voices.bin");
+            kokoro.setTokens(folder + "/tokens.txt");
+            kokoro.setDataDir(folder + "/espeak-ng-data");
+            kokoro.setLang("it");
+            model.setKokoro(kokoro);
+        }
+        model.setNumThreads(2); model.setProvider("cpu"); model.setDebug(false);
         OfflineTtsConfig config = new OfflineTtsConfig();
         config.setModel(model); config.setMaxNumSentences(1);
         engine = new OfflineTts(null, config);
         directory = folder;
     }
-    public synchronized void speak(String folder, String text, int speaker, float speed, int request, Events events) {
+    /** Prepare the optional model without acquiring audio focus or synthesizing. */
+    public void prepare(String folder) {
+        prepare(folder, false);
+    }
+
+    public void prepareSupertonic(String folder) {
+        prepare(folder, true);
+    }
+
+    private synchronized void prepare(String folder, boolean supertonic) {
+        if (closed) return;
+        handler.removeCallbacks(idleRelease);
+        worker.execute(() -> {
+            if (closed || player != null) return;
+            long start = SystemClock.elapsedRealtime();
+            try {
+                initialize(folder, supertonic);
+                Log.i("ALLMA-Kokoro", "prepared_ms=" + (SystemClock.elapsedRealtime() - start));
+            } catch (Exception | LinkageError error) {
+                Log.w("ALLMA-Kokoro", "voice_prepare_failed", error);
+                releaseEngine();
+            } finally {
+                if (!closed) handler.postDelayed(idleRelease, 45000);
+            }
+        });
+    }
+    public void speak(String folder, String text, int speaker, float speed, int request, Events events) {
+        speak(folder, text, null, speaker, speed, request, events);
+    }
+
+    public void speakSupertonic(String folder, String text, String language, int speaker,
+                                float speed, int request, Events events) {
+        speak(folder, text, language, speaker, speed, request, events);
+    }
+
+    private synchronized void speak(String folder, String text, String supertonicLanguage,
+                                    int speaker, float speed, int request, Events events) {
         if (closed) return;
         stop();
         final int token = epoch.get();
@@ -62,7 +108,7 @@ public final class KokoroVoice {
             boolean audioScheduled = false;
             try {
                 events.onState(request, "starting", 0, "Preparo la voce naturale…");
-                initialize(folder);
+                initialize(folder, supertonicLanguage != null);
                 synchronized (KokoroVoice.this) {
                     if (!active.getAsBoolean()) return;
                     final int rate = engine.sampleRate();
@@ -70,7 +116,8 @@ public final class KokoroVoice {
                     audioScheduled = true;
                 }
                 final long[] previous = {SystemClock.elapsedRealtime()};
-                engine.generateWithCallback(text, speaker, speed, new kotlin.jvm.functions.Function1<float[], Integer>() {
+                kotlin.jvm.functions.Function1<float[], Integer> callback =
+                        new kotlin.jvm.functions.Function1<float[], Integer>() {
                     // JNI requires this typed overload, not erased invoke(Object).
                     @Override public Integer invoke(float[] samples) {
                         if (!active.getAsBoolean()) return 0;
@@ -82,7 +129,17 @@ public final class KokoroVoice {
                             return queued ? 1 : 0;
                         } catch (InterruptedException error) { Thread.currentThread().interrupt(); return 0; }
                     }
-                });
+                };
+                if (supertonicLanguage == null) {
+                    engine.generateWithCallback(text, speaker, speed, callback);
+                } else {
+                    GenerationConfig generation = new GenerationConfig();
+                    generation.setSid(speaker);
+                    generation.setSpeed(speed);
+                    generation.setNumSteps(8);
+                    generation.setExtra(Collections.singletonMap("lang", supertonicLanguage));
+                    engine.generateWithConfigAndCallback(text, generation, callback);
+                }
             } catch (Exception | LinkageError error) {
                 queue.finish(error);
                 if (active.getAsBoolean()) {

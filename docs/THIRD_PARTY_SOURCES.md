@@ -1,5 +1,13 @@
 # Android voice sources — ALLMA 0.9.1
 
+## Supertonic 3 integration
+
+The current Android build uses `libs/sherpa-onnx-1.13.8-arm64.aar`. Its Java and Kotlin classes and ARM64 library come from [the official static Android AAR](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8), SHA-256 `b22c3fc1b6a45666d28892bb2f7694beeb77a8362d7ebd77c1a5431ec9435471`. The library statically links ONNX Runtime 1.28.2. Run `tools/prepare_voice_sources.py` to gather the source inputs for this runtime.
+
+The optional voice pack is the [Sherpa-ONNX Supertonic 3 INT8 conversion](https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11). The model weights are governed by [Supertone’s OpenRAIL-M license](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE). Model weights are downloaded separately from the APK. Both voice packs are unpacked by CPython’s `_bz2` extension, using [bzip2 1.0.8 by Julian Seward](https://sourceware.org/bzip2/).
+
+## Historical 0.9.1 release
+
 The APK includes the ARM64 native runtime from the official `sherpa-onnx-static-link-onnxruntime-1.12.20.aar`. ALLMA removes the unused ABIs; it does not modify the included ARM64 shared library or the Java/Kotlin classes. The original AAR SHA-256 is `c8a88a8390ea699b24c49a31c56e8b2e3515c5cd5a2a49f8555a3b3fd68d253a`.
 
 ALLMA's own source retains its MIT license. The APK includes GPL-3.0-or-later eSpeak NG, and distribution of the combined binary is subject to that license and the other components' applicable notices. Full license texts are included under `assets/web/licenses/`.

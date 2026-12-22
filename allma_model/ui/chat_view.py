@@ -301,13 +301,22 @@ class ChatView(MDScreen):
                         # UI Actions (Mic / Voice Mode)
                         if msg_type == 'action':
                             if action == 'download_voice_pack':
-                                self.voice_pack.download()
+                                packs = {'kokoro': self.voice_pack, 'supertonic_3': self.supertonic_pack}
+                                pack_name = data.get('pack', 'kokoro')
+                                if isinstance(pack_name, str) and pack_name in packs:
+                                    packs[pack_name].download()
                                 return
                             if action == 'preview_voice':
                                 if not self.chat_session.is_busy and self.tts:
+                                    self._resume_after_voice = False
                                     if self.stt: self.stt.stop_listening(cancel=True)
-                                    self.tts.speak('Ciao, mi chiamo ALLMA. Possiamo parlare con calma, un pensiero alla volta.',
-                                                   {'language': 'it-IT'}, flush=True)
+                                    options = self.voice_preferences.options
+                                    language = options['language'] if options['language'] != 'auto' else 'it-IT'
+                                    sample = {'en':'Hello, I am ALLMA. This is how my voice sounds.',
+                                              'fr':'Bonjour, je suis ALLMA. Voici ma voix.',
+                                              'es':'Hola, soy ALLMA. Esta es mi voz.'}.get(language.split('-')[0])
+                                    self.tts.speak(sample or 'Ciao, sono ALLMA. Questa è la mia voce.',
+                                                   {'language': language, 'rate': options.get('rate', 1)}, flush=True)
                                 return
                             if action == 'set_voice_options':
                                 self.set_voice_options(data)
@@ -428,14 +437,19 @@ class ChatView(MDScreen):
             from allma_model.voice_system.preferences import VoicePreferences
             self.voice_preferences = VoicePreferences(getattr(getattr(self.core, 'meta_learner', None), 'state_manager', None))
             from pathlib import Path
-            from allma_model.voice_system.voice_pack import VoicePack
-            self.voice_pack = VoicePack(Path(self.core.models_dir).parent / 'voices' / 'kokoro-v1',
-                                        on_change=lambda: Clock.schedule_once(lambda dt: self._report_voice_stack_status(), 0))
+            from allma_model.voice_system.voice_pack import SUPERTONIC_3, VoicePack
+            voices_dir = Path(self.core.models_dir).parent / 'voices'
+            def voice_pack_changed():
+                Clock.schedule_once(lambda dt: self._report_voice_stack_status(), 0)
+            self.voice_pack = VoicePack(voices_dir / 'kokoro-v1', on_change=voice_pack_changed)
+            self.supertonic_pack = VoicePack(voices_dir / 'supertonic-3', on_change=voice_pack_changed,
+                                             source=SUPERTONIC_3)
             # Initialize TTS Engine
             try:
                 from allma_model.voice_system.tts_engine import TTSEngine
                 self.tts = TTSEngine(on_state=self._on_tts_state)
                 self.tts.voice_pack = self.voice_pack
+                self.tts.supertonic_pack = self.supertonic_pack
                 self.tts.voice_choice = self.voice_preferences.options['voice']
                 print("ChatView: TTS Engine Linked.")
             except Exception as e:
@@ -445,6 +459,7 @@ class ChatView(MDScreen):
             # Initialize Bridge
             self.bridge = WebViewBridge(on_js_message, core=self.core,
                 startup_error=lambda message: self.intro.set_stage('Avvio non riuscito', message, 1, busy=False))
+            self.bridge.enable_photo_sharing()
             self.is_initialized = True
             self.voice_mode_enabled = False # Track Voice Mode State
             
@@ -469,12 +484,17 @@ class ChatView(MDScreen):
                         # 2. SEND TO LLM (Critical Fix!)
                         # User wants it treated "As if written"
                         if text and text.strip():
-                            if not self.submit_message(str(text), echo_user=True):
-                                self._voice_state('idle', 'Attendi la risposta oppure interrompila.')
+                            command = str(text).strip().rstrip('.!?').casefold()
+                            if command in ('scatta una foto', 'apri la fotocamera', 'usa il fotogramma') and not self.chat_session.is_busy:
+                                self.bridge.handle_photo('photo_screen' if command == 'usa il fotogramma' else 'photo_camera')
+                                self._voice_state('idle', 'L’immagine comparirà nella chat.')
+                            else:
+                                photos = getattr(self.bridge, 'photo_controller', None)
+                                token = getattr(photos, 'token', None)
+                                if not self.submit_message(str(text), echo_user=True,
+                                        **({'photo_id': token} if isinstance(token, str) else {})):
+                                    self._voice_state('idle', 'Attendi la risposta oppure interrompila.')
 
-                            # Restart Listening after processing? 
-                            # Usually LLM speaking stops listening. 
-                            # We'll rely on user to tap again or implement auto-listen logic later.
                     else:
                         # Standard Chat Input
                         if self.bridge:
@@ -524,11 +544,15 @@ class ChatView(MDScreen):
             options = {'echo_user': echo_user, 'turn': turn}
             if photo_id is not None:
                 photos = getattr(self.bridge, 'photo_controller', None)
-                photo = photos.take(photo_id) if photos else None
-                if photo is None:
+                if callable(getattr(type(photos), 'take_attachment', None)):
+                    attachment = photos.take_attachment(photo_id)
+                else:
+                    photo = photos.take(photo_id) if photos else None
+                    attachment = (photo, None) if photo is not None else None
+                if attachment is None:
                     self.chat_session.finish(turn)
                     return False
-                options['photo'] = photo
+                options['photo'], options['photo_source'] = attachment
             if getattr(self, 'stt', None):
                 self.stt.stop_listening(cancel=True)
             Thread(target=self.process_message, args=(user_text,),
@@ -538,7 +562,7 @@ class ChatView(MDScreen):
             raise
         return True
 
-    def process_message(self, user_text, echo_user=False, turn=None, photo=None):
+    def process_message(self, user_text, echo_user=False, turn=None, photo=None, photo_source=None):
         if turn is None:
             turn = self.chat_session.begin()
         if turn is None:
@@ -586,7 +610,8 @@ class ChatView(MDScreen):
                 context={'delivery_mode': 'voice'} if getattr(turn, 'voice_delivery', self.voice_mode_enabled) else None,
                 cancel_event=turn.cancelled,
                 stream_callback=on_stream_data,
-                **({'photo': photo} if photo is not None else {})
+                **({'photo': photo} if photo is not None else {}),
+                **({'photo_source': photo_source} if photo_source else {})
             )
             
             # End Stream
@@ -601,6 +626,8 @@ class ChatView(MDScreen):
                 generation=(getattr(processed_response, 'metadata', None) or {}).get('generation', {}),
                 **({'plan_review':processed_response.metadata['goal_plan_review']}
                    if (getattr(processed_response,'metadata',None) or {}).get('goal_plan_review') else {}))
+            if photo_source and processed_response.is_valid and processed_response.content.strip():
+                self.bridge.remember_visual_observation(processed_response.content, photo_source)
 
             if self.bridge and self.voice_mode_enabled:
                 try:
@@ -630,17 +657,20 @@ class ChatView(MDScreen):
                 self.current_voice_params = processed_response.voice_params
                 voice_params = processed_response.voice_params
             
-            if self.tts and processed_response.is_valid and processed_response.content.strip() and self.voice_mode_enabled:
+            if (self.tts and processed_response.is_valid and processed_response.content.strip()
+                    and self.voice_mode_enabled and getattr(turn, 'voice_delivery', False)):
                 voice_params = dict(voice_params or {})
-                language = getattr(self.core, '_language_lock', {}).get(turn.conversation_id, 'it')
                 from allma_model.voice_system.languages import language_tag
-                voice_params['language'] = language_tag(language)
                 options = self.voice_preferences.options
-                if options['language'] != 'auto':
-                    voice_params['language'] = options['language']
-                elif getattr(self.stt, 'detected_language', None):
-                    voice_params['language'] = self.stt.detected_language
-                self.tts.speak(processed_response.content.strip(), voice_params=voice_params, flush=True)
+                recognition = (getattr(self.stt, 'detected_language', None) or 'it-IT'
+                               if options['language'] == 'auto' else options['language'])
+                reply_language = getattr(self.core, '_language_lock', {}).get(turn.conversation_id)
+                voice_params['language'] = (recognition if not reply_language
+                    or recognition.split('-')[0] == reply_language else language_tag(reply_language))
+                voice_params['rate'] = options.get('rate', 1)
+                self._resume_after_voice = options.get('continuous', False)
+                if not self.tts.speak(processed_response.content.strip(), voice_params=voice_params, flush=True):
+                    self._resume_after_voice = False
             elif self.voice_mode_enabled:
                 # An unresolved turn has no utterance. Return the microphone UI
                 # to idle instead of waiting for a TTS callback that cannot occur.
@@ -694,8 +724,16 @@ class ChatView(MDScreen):
         if state == 'ready':
             self._report_voice_stack_status()
             return
-        self._voice_state(state, message)
+        self._voice_state('synthesizing' if state == 'starting' else state, message)
         self._report_voice_stack_status()
+        if state in ('idle', 'error') and getattr(self, '_resume_after_voice', False):
+            self._resume_after_voice = False
+            if state == 'idle' and self.voice_mode_enabled and self.stt:
+                def listen(_dt):
+                    self._microphone_handoff = None
+                    if self.voice_mode_enabled and not self.chat_session.is_busy and self.stt:
+                        self.stt.start_listening()
+                self._microphone_handoff = Clock.schedule_once(listen, .16)
 
     def _on_voice_level(self, level):
         if self.bridge and self.voice_mode_enabled:
@@ -713,7 +751,10 @@ class ChatView(MDScreen):
             return
         try:
             options = self.voice_preferences.update(data)
+            self._resume_after_voice = False
+            self._cancel_microphone_handoff()
             if self.stt:
+                self.stt.stop_listening(cancel=True)
                 self.stt.configure(options['language'], options['allow_service_fallback'])
             if self.tts:
                 self.tts.stop()
@@ -725,8 +766,10 @@ class ChatView(MDScreen):
 
     def set_voice_mode(self, enabled):
         self.voice_mode_enabled = enabled
+        self._resume_after_voice = False
         self._report_voice_stack_status()
         if not enabled:
+            self._cancel_microphone_handoff()
             if self.stt: self.stt.stop_listening(cancel=True)
             if self.tts: self.tts.stop()
             return
@@ -735,17 +778,22 @@ class ChatView(MDScreen):
         elif self.stt:
             options = self.voice_preferences.options
             if options['language'] != 'auto': self._on_voice_language(options['language'])
-            self.stt.start_listening()
+            self._listen_after_playback()
+            if self.tts and options['voice'] != 'android' and hasattr(self, 'voice_pack'):
+                self.tts.prepare_voice('it-IT' if options['language'] == 'auto' else options['language'])
         else:
             self._voice_state('error', 'Il riconoscimento vocale non è disponibile.')
 
     def toggle_voice_listening(self):
+        self._resume_after_voice = False
+        if self._cancel_microphone_handoff():
+            self._voice_state('idle', 'Tocca il microfono per parlare.')
+            return
         if self.chat_session.is_busy:
             self.chat_session.cancel()
             if self.tts: self.tts.stop()
             self._voice_state('idle', 'Risposta interrotta. Tocca il microfono per parlare.')
             return
-        if self.tts: self.tts.stop()
         if not self.stt:
             self._voice_state('error', 'Il riconoscimento vocale non è disponibile.')
         elif self.stt.is_listening:
@@ -753,11 +801,41 @@ class ChatView(MDScreen):
         else:
             options = self.voice_preferences.options
             if options['language'] != 'auto': self._on_voice_language(options['language'])
+            self._listen_after_playback()
+
+    def _cancel_microphone_handoff(self):
+        handoff = getattr(self, '_microphone_handoff', None)
+        if handoff is not None:
+            handoff.cancel()
+            self._microphone_handoff = None
+            return True
+        return False
+
+    def _listen_after_playback(self):
+        outgoing = self.tts and self.tts.playback_pending is True
+        if self.tts:
+            self.tts.stop()
+        if not outgoing:
             self.stt.start_listening()
+            return
+        self._voice_state('idle', 'Passo dalla voce al microfono…')
+
+        def listen(_dt):
+            self._microphone_handoff = None
+            if self.voice_mode_enabled and not self.chat_session.is_busy and self.stt:
+                self.stt.start_listening()
+
+        self._microphone_handoff = Clock.schedule_once(listen, .14)
 
     def suspend_voice(self, close=False):
         self.voice_mode_enabled = False
+        self._resume_after_voice = False
+        handoff = getattr(self, '_microphone_handoff', None)
+        if handoff is not None:
+            handoff.cancel()
+            self._microphone_handoff = None
         if close and hasattr(self, 'voice_pack'): self.voice_pack.close()
+        if close and hasattr(self, 'supertonic_pack'): self.supertonic_pack.close()
         if self.stt:
             self.stt.close() if close else self.stt.stop_listening(cancel=True)
         if self.tts:
@@ -775,8 +853,8 @@ class ChatView(MDScreen):
         self.voice_stack_status = {
             'stt': stt_ok,
             'tts': tts_ok,
-            'voice_pack': {'ready': self.voice_pack.ready, 'busy': self.voice_pack.busy, 'progress': self.voice_pack.progress,
-                           'error': self.voice_pack.error} if hasattr(self, 'voice_pack') else {},
+            'voice_pack': self.voice_pack.status() if hasattr(self, 'voice_pack') else {},
+            'supertonic_pack': self.supertonic_pack.status() if hasattr(self, 'supertonic_pack') else {},
             'voice_busy': bool(self.chat_session.is_busy) if getattr(self, 'chat_session', None) else False,
             'options': dict(self.voice_preferences.options) if hasattr(self, 'voice_preferences') else {},
             'language_support': getattr(self.stt, 'support', {}),
@@ -806,10 +884,18 @@ class ChatView(MDScreen):
         """Report observed activity; message count is not intelligence."""
         if not self.core or not self.bridge:
             return
+        # An overheated startup may have deferred the only early preload.
+        # Retry while the app is idle, through the same thermal and lifecycle gates.
+        if not self.chat_session.is_busy and not self.voice_mode_enabled:
+            self.core.preload_decider(retry_interval=10.)
         try:
             memory = self.core.conversational_memory
-            with memory.lock:
+            if not memory.lock.acquire(blocking=False):
+                return
+            try:
                 count = memory.message_count('user_default','user')
+            finally:
+                memory.lock.release()
             self.bridge.update_synergy(None, f'{count} messaggi tuoi registrati')
         except Exception as error:
             logging.debug('Learning activity unavailable: %s', error)

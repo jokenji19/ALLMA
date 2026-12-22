@@ -394,10 +394,11 @@ def _integrated_reply(message, history):
 
 def relational_reasoning_reply(message, history=()):
     from .quantity_problem import quantity_problem_reply
+    from .revisable_tasks import task_reply
     from .quantity_composition import quantity_composition_reply
     from .quantity_semantics import quantity_semantic_reply
 
-    return (_integrated_reply(message, history) or order_deduction_reply(message, history)
+    return (task_reply(message, history) or _integrated_reply(message, history) or order_deduction_reply(message, history)
             or binary_deduction_reply(message, history) or quantity_problem_reply(message)
             or quantity_composition_reply(message)
             or quantity_semantic_reply(message))

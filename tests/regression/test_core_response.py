@@ -45,16 +45,17 @@ def prepare_proactive(core, answer='Posso offrirti un confronto, se ti va.'):
     return conversation
 
 
-def test_operational_router_skips_unrelated_personal_retrieval(core):
+def test_standalone_route_skips_decider_and_unrelated_personal_retrieval(core):
     conversation=core.start_conversation('u')
     core.decision_runtime.route=Mock(return_value={'status':'selected','choice':'reason','total_ms':1})
     core.conversational_memory.vector_engine=Mock()
     core._llm=Mock();core._llm.generate.return_value='La grandine si forma quando gocce d’acqua congelano nelle nubi temporalesche.'
     core._llm.get_generation_meta.return_value={'finish_reason':'stop'}
     result=core.process_message('u',conversation,'Spiega come si forma la grandine.')
-    core.decision_runtime.route.assert_called_once()
+    core.decision_runtime.route.assert_not_called()
     core.conversational_memory.vector_engine.search.assert_not_called()
     assert result.metadata['decision']['choice']=='reason'
+    assert result.metadata['decision']['source']=='standalone_request'
     assert result.metadata['factual_status']=='not_verified'
 
 
@@ -2099,15 +2100,21 @@ def test_brain_activity_native_calculation_does_not_claim_model_activation(core)
     assert '18 + 24' not in str(activity)
 
 
-def test_brain_activity_follows_real_model_and_orchestrator_work(core):
+@pytest.mark.parametrize('prompt,uses_decider', [
+    ('Spiega come si forma la grandine.', False),
+    ('Spiegami perché quella grandine era così intensa.', True),
+])
+def test_brain_activity_follows_real_model_and_orchestrator_work(core,prompt,uses_decider):
     cid=core.start_conversation('u');core._llm=MemoryProbeEngine('Le correnti ascensionali portano le gocce verso zone più fredde.')
     core._llm.generate=Mock(wraps=core._llm.generate)
     core.decision_runtime.route=Mock(return_value={'status':'selected','choice':'reason'})
-    result=core.process_message('u',cid,'Spiega come si forma la grandine.')
+    result=core.process_message('u',cid,prompt)
     assert result.is_valid
     activity=core.brain_activity.snapshot();events=activity['events']
     assert activity['status']=='completed'
-    for module in ('decider','emotion','understanding','orchestrator','model','validation','storage','output'):
+    assert any(e['module']=='decider' for e in events) is uses_decider
+    assert core.decision_runtime.route.called is uses_decider
+    for module in ('emotion','understanding','orchestrator','model','validation','storage','output'):
         assert any(e['module']==module for e in events)
     assert next(n for n in activity['nodes'] if n['id']=='model')['state']['phase']=='completed'
     assert any(e['module']=='cognitive_tracking' and e['phase']=='observed' for e in events)

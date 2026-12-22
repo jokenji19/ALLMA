@@ -10,9 +10,10 @@ import re
 
 from .chat_signals import NON_ASCII_STOPS, QUESTION_MARKS, has_sentence_content, skip_graphic_prefix
 
-VERSION = 1
+VERSION = 2
 _ENDING_RUN = re.compile(rf'[.!?…{NON_ASCII_STOPS}]+\ufe0f?')
 _URL = re.compile(r'https?://[^\s<>«»“”"「」『』`]+', re.I)
+_HEADING = re.compile(r'^#{1,6}\s')
 
 
 def questions(text):
@@ -41,7 +42,7 @@ def questions(text):
                 pause = marks != '.' and not marks.strip('.…')
                 if any(mark in QUESTION_MARKS for mark in marks):
                     value = text[start:end].strip()
-                    if has_sentence_content(value):
+                    if has_sentence_content(value) and not _HEADING.match(value):
                         spans.append(value)
                     start = end
                 elif pause and following and not following[1].isupper():
@@ -88,8 +89,8 @@ class ConversationReply:
 def reply_task(message, preceding_questions):
     if not preceding_questions or not isinstance(message,str) or not message.strip():
         return None
-    # No vocabulary gate. This is context, not a claim that the question was
-    # satisfied. Routing, retrieval, output constraints and reasoning stay live.
+    # A request like "Explain the northern lights" can answer "Which topic?".
+    # Preserve genuine pending questions while letting the model interpret that link.
     return ConversationReply(message,preceding_questions)
 
 

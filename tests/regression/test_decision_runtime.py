@@ -212,3 +212,24 @@ def test_preload_obeys_power_and_failed_speculation_allows_foreground_retry(tmp_
         assert not obj.status()['loaded']
     assert obj.route('Spiega gli arcobaleni')['choice'] == 'reason'
     assert engine.load.call_count == 2
+
+
+def test_periodic_preload_retries_after_cooling_without_loading_while_hot(tmp_path, monkeypatch):
+    import allma_model.agency_system.decision_runtime as module
+    clock = [100.]
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
+    obj, engine, factory = runtime(tmp_path)
+    hot = [True]
+    obj.power_guard = lambda: not hot[0]
+    obj.preload(lambda: True, min_interval=10.)
+    with obj._preload_lock:
+        factory.assert_not_called()
+    hot[0] = False
+    clock[0] += 5.
+    obj.preload(lambda: True, min_interval=10.)
+    factory.assert_not_called()
+    clock[0] += 6.
+    obj.preload(lambda: True, min_interval=10.)
+    with obj._preload_lock:
+        engine.load.assert_called_once()
+        assert obj.status()['loaded']

@@ -1,8 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.allma.native_backend">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <application>
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libadsprpc.so" android:required="false" />
+        <service android:name="org.allma.direct.DirectCaptureService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <provider android:name="org.allma.direct.DirectFiles"
+            android:authorities="${applicationId}.directfiles" android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity android:name="org.kivy.android.PythonActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

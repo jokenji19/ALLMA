@@ -42,8 +42,15 @@ def is_replayed_question(text, query):
 
 def explicit_memory_request(message):
     """An attributed past communication requires lookup even if routing errs."""
-    import re
-    return bool(re.search(r'\bti\s+(?:ho|avevo|abbiamo|avevamo)\s+'
-                          r'(?:(?:già|gia|appena|mai)\s+)?'
-                          r'(?:detto|indicato|comunicato|raccontato|scritto|spiegato|chiesto)\b',
-                          message or '', re.I))
+    from .conversation_language import conversation_text
+    text = conversation_text(message)
+    return bool(re.search(
+        r'\bti\s+(?:ho|avevo|abbiamo|avevamo)\s+(?:(?:già|gia|appena|mai)\s+)?'
+        r'(?:detto|indicato|comunicato|raccontato|scritto|spiegato|chiesto)\b|'
+        r'^secondo (?:i tuoi ricordi|quello che ti ho raccontato)\b|'
+        r'^(?:(?:ti|mi)\s+)?(?:ricordi|ricordami)\s+(?:qual\w*|dove|quando|chi|come|che cosa|cosa)\b|'
+        r'^(?:do you remember|can you recall|remind me)\s+(?:what|which|where|when|who|how)\b|'
+        r'^¿?(?:te acuerdas de|recuerdas|recuérdame)\s+(?:cu[aá]l\w*|d[oó]nde|cu[aá]ndo|qui[eé]n|qu[eé])\b|'
+        r'^(?:tu te souviens|te souviens-tu|rappelle-moi)\s+(?:de ce que|quel\w*|où|quand|comment|de qui)\b|'
+        r'^(?:erinnerst du dich|erinnere mich)\s*,?\s*(?:was|welch\w*|wo|wann|wie|wer)\b',
+        text.strip(), re.I))

@@ -56,6 +56,7 @@
     }
     function render(route,{restore=false}={}) {
         const previous=current;
+        window.closeInlineVoice?.();
         if(previous==='voice' && route!=='voice') window.leaveVoiceScreen();
         if(previous==='settings/data' && route!==previous) document.getElementById('backup-password').value='';
         current=route;
@@ -111,6 +112,9 @@
         render(route);saveHistory(!!options.reset);return true;
     }
     function back() {
+        const voiceSettings=document.getElementById('voice-preferences-dialog');
+        if(voiceSettings?.open){voiceSettings.close();return true;}
+        if(window.closeInlineVoice?.())return true;
         const brain=document.getElementById('brain-explorer');
         if(brain && !brain.hidden) { window.brainView?.back();return true; }
         if(document.getElementById('sidebar')?.classList.contains('active')) { closeDrawer();return true; }
@@ -140,6 +144,8 @@
     document.addEventListener('visibilitychange',syncPolling);
     window.appNav={go,back,get current(){return current;},get depth(){return cursor;}};
     window.handleAndroidBack=()=> {
+        const workflow=document.getElementById('workflow-dialog');
+        if(workflow?.open){workflow.close();return;}
         if(!back()) send(JSON.stringify({type:'action',action:'navigation_exit'}));
     };
     window.setAppearance=mode=> {

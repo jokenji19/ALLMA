@@ -125,10 +125,18 @@ class RequestedLayout:
                         if match['colon'] or match['marker'] or match['heading']
                         or _label_key(match['label']) in expected]
             labeled = [match for match in headings if _label_key(match['label']) in expected]
+            numbered = [match for match in headings if match['number']]
             # Normally use exact headings. A different heading can be corrected
             # only if the matching topic occurs in that section's own body and
             # the full sequence has one unambiguous heading per requested item.
-            selected = labeled if len(labeled) == len(expected) else headings
+            if len(labeled) == len(expected):
+                selected = labeled
+            elif [match['number'] for match in numbered] == [str(i) for i in range(1, len(expected) + 1)]:
+                # Inline labels such as "Action:" belong to each numbered
+                # section. They should not become candidate section headings.
+                selected = numbered
+            else:
+                selected = headings
             if (len(selected) != len(expected)
                     or any(match['number'] and match not in selected for match in headings)):
                 return text, False

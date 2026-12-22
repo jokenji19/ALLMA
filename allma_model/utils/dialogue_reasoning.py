@@ -11,7 +11,7 @@ import re
 from .dialogue_continuity import normalized, reciprocal_language
 from .dialogue_recovery import explanation_request
 
-VERSION = 11
+VERSION = 12
 REPAIRABLE = frozenset({'dialogue_repetition', 'subject_mismatch', 'format_mismatch',
     'unbacked_source_claim', 'factual_conflict', 'instruction_echo', 'internal_commentary', 'repetition',
     'identity_conflict', 'unsupported_personal_claim', 'empty_answer', 'insufficient_progress',
@@ -22,6 +22,17 @@ _NAMED_ROLE = re.compile(
     r'(?:di nome|(?:chiamat|llamad)[oa]|named|called)\s+(?P<name>[^\W\d_]+)\b', re.I)
 _ROLE_ARTICLE = r'(?:un[ao]?|an?)\s+'
 _ROLE_COPULA = r'(?:è|era|es|is|was)'
+
+
+_CASUAL_SIGNOFF = re.compile(
+    r"(?:[.,!…]\s*|^)(?:vabb[eè]|va be[nh][eè]|insomma|anyway|oh well|"
+    r"what a day|enfin bref|bref|en fin|ni modo)\s*[.!…]*$", re.I,
+)
+_REPORT_TASK = re.compile(
+    r'[?？¿؟`«»“”"]|(?:^|[.!;]\s*)'
+    r"(?:scrivi|spiega|aiutami|dimmi|calcola|write|tell me|explain|help me|"
+    r"écris|explique|aide-moi|escribe|explica|ayúdame)\b", re.I,
+)
 
 
 # Only mutually exclusive literal species. A second profession or a synonym
@@ -115,6 +126,13 @@ _CONTEXT_WORDS = re.compile(
     r"этот|эта|этого|мо[йяеиё]\w*|هذا|هذه|لدي|عندي)\b|"
     r"我的|你的|这个|這個|那个|那個|私の|あなたの|これ|それ", re.I)
 
+_ROUTE_REFERENCE = re.compile(
+    r"\b(?:lui|lei|loro|ci[oò]|precedent\w*|allegat\w*|he|she|they|earlier|above|attached|"
+    r"[eé]l|ella|anterior|adjunt\w*|elle|pr[eé]c[eé]dent\w*|joint\w*)\b|"
+    r"\b(?:ti (?:ho|avevo)|i (?:told|showed|sent) you|te (?:conté|mostré|envié)|je t['’]ai)\b", re.I,
+)
+_INLINE_ORDER = re.compile(r'\bin (?:questo ordine|this order)\s*:', re.I)
+
 
 def expansion_request(message):
     return bool(re.search(r'\b(?:dimmi (?:anche )?(?:altro|di più)|dimm[i]? di pi[uù]|'
@@ -134,6 +152,21 @@ def explicit_general_explanation(message):
 _PREVIOUS_EXCHANGE = re.compile(
     r"\b(?:di prima|del messaggio precedente|from earlier|from the previous message|"
     r"de antes|del mensaje anterior)(?=[.!?,:]|$)", re.I)
+_PREVIOUS_MATERIAL = re.compile(
+    r"\b(?:quest[oa]\s+(?:testo|messaggio|guida|documento)|quello che|come (?:prima|detto)|"
+    r"(?:messaggio|risposta|lista|testo|piano|esempio|foto)\s+(?:precedente|di prima)|"
+    r"(?:da|di|dalle?)\s+quanto (?:detto|scritto)|"
+    r"the (?:previous|same|earlier) (?:message|answer|draft|list)|"
+    r"(?:este|ese) (?:texto|mensaje)|lo de antes|"
+    r"ce (?:texte|message)|(?:texte|message|liste) précédent\w*|"
+    r"(?:diesen|den vorherigen) (?:text|entwurf))\b", re.I)
+_NEW_DOCUMENT = re.compile(
+    r"^\s*(?:(?:per favore|please|por favor)[, ]+)?"
+    r"(?:scrivi(?:mi)?|prepara(?:mi)?|crea|write|draft|prepare|escribe|prepara|"
+    r"écris|rédige|prépare|schreibe|erstelle)\b"
+    r"[^.!?。！？؟;\n]{0,80}\b(?:guida|manuale|procedura|guide|manual|procedure|guía|procedimiento|"
+    r"procédure|anleitung|leitfaden)\b[^.!?。！？؟;\n]{0,30}"
+    r"\b(?:per|su|for|on|to|para|sobre|pour|sur|zur|zum)\s+\S", re.I)
 
 
 def dependent_question(message):
@@ -150,6 +183,21 @@ def standalone_question(message):
     # Personal and deictic requests may look like general questions.
     return not _CONTEXT_WORDS.search(message) and (
         explicit_general_explanation(message) or general_question_language(message) is not None)
+
+
+def standalone_writing(message):
+    from .conversation_language import conversation_text
+    from .dialogue_output import message_draft
+    plain = conversation_text(message)
+    if _PREVIOUS_MATERIAL.search(plain) or dependent_question(plain):
+        return False
+    # A topic supplied with a new guide needs no transcript. A message draft
+    # needs substantive input in the turn itself before we omit earlier text.
+    return bool(_NEW_DOCUMENT.match(plain) or (
+        message_draft(plain) and (':' in plain or re.search(
+            r"\b(?:per dirgli|per dirle|dicendo che|che arrivo|tell (?:him|her|them)|"
+            r"pour lui dire|pour dire|que j[’']arriverai|que llegaré|para avisar|dass ich)\b",
+            plain, re.I))))
 
 
 def copied_without_progress(answer, previous, request):
@@ -189,6 +237,7 @@ class TurnWorkspace:
 
     @classmethod
     def build(cls, request, continuity, history=()):
+        from .dialogue_continuity import revision_request
         from .public_references import research_followup, subject_reference
         from .reference_comparison import source_comparison_followup
 
@@ -206,9 +255,10 @@ class TurnWorkspace:
         purpose = 'elaboration' if expansion_request(request) and continuity.previous_answer else continuity.mode
         if research_continuation(request):
             purpose='research'
-        if purpose == 'request' and dependent_question(continuity.task_content):
+        if purpose == 'request' and not continuity.thread.topic and dependent_question(continuity.task_content):
             purpose = 'followup'
-        independent = bool(purpose == 'request' and standalone_question(continuity.task_content))
+        independent = bool(purpose == 'request' and not continuity.thread.topic and (
+            standalone_question(continuity.task_content) or standalone_writing(continuity.task_content)))
         previous_turn = history[-1] if history else None
         previous_meta = (getattr(previous_turn, 'metadata', {}) or {}) if previous_turn is not None else {}
         follows_reaction_context = (previous_turn is not None and previous_turn.role == 'assistant'
@@ -231,6 +281,7 @@ class TurnWorkspace:
         def refers_back(text):
             return (expansion_request(text) or research_continuation(text) or dependent_question(text)
                     or explanation_request(text)
+                    or (purpose == 'revision' and revision_request(text))
                     or (purpose == 'reciprocal' and reciprocal_language(text))
                     or normalized(text) in {'perché', 'perche', 'come mai', 'why', 'continua', 'prosegui'})
 
@@ -244,10 +295,33 @@ class TurnWorkspace:
         return cls(request, purpose, anchor, continuity.previous_answer, questions,
                    continuity.incomplete_answer, independent)
 
+    def has_standalone_route(self, task):
+        """Use the host's route only when a resolved task supplies its own subject."""
+        if not self.independent or len(task) > 4000:
+            return False
+        from .conversation_language import conversation_text
+        from .memory_evidence import explicit_memory_request
+        from .output_contract import requested_layout
+        plain = conversation_text(task)
+        # A validated list supplies the reference immediately after the colon.
+        # Keep any other demonstratives and explicit memory requests in scope.
+        if len(_INLINE_ORDER.findall(plain)) == 1 and requested_layout(plain).labels:
+            plain = _INLINE_ORDER.sub(' ', plain)
+        return bool(plain and not (_CONTEXT_WORDS.search(plain) or _ROUTE_REFERENCE.search(plain)
+                                   or explicit_memory_request(task)))
+
     @property
     def hold_delivery(self):
         return self.purpose in {'elaboration', 'correction', 'subject_clarification', 'continuation', 'retry', 'research',
-                                'checkin_answer', 'question_answer', 'reaction', 'followup', 'reciprocal'}
+                                'checkin_answer', 'question_answer', 'reaction', 'followup', 'reciprocal', 'revision'}
+
+    @property
+    def personal_report(self):
+        from .conversation_thread import reported_event
+        text = self.request.strip()
+        return (self.purpose == 'request' and not self.independent and not self.interrupted
+                and len(text) <= 360 and reported_event(text)
+                and bool(_CASUAL_SIGNOFF.search(text)) and not _REPORT_TASK.search(text))
 
     def model_request(self, *, include_covered=False):
         if self.interrupted and not self.incomplete:
@@ -291,6 +365,9 @@ class TurnWorkspace:
                     + json.dumps(self.incomplete[-650:], ensure_ascii=False)
                     + '\nLa richiesta originale stabilisce i vincoli. Se la bozza li contraddice, '
                       'correggi quel punto e prosegui direttamente.')
+        if self.personal_report:
+            return ('\nRiprendi un dettaglio concreto dell’episodio. L’esperienza è sua. '
+                    'Rispondile con una reazione spontanea e breve, come in una chat.')
         if self.independent:
             return '\nRispondi alla sola richiesta attuale, concentrandoti sul soggetto indicato.'
         if self.purpose in {'followup', 'reciprocal'} and not self.anchor:

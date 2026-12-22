@@ -13,9 +13,9 @@ import tarfile
 import time
 import urllib.request
 
-SHERPA_VERSION = '1.12.20'
+SHERPA_VERSION = '1.13.8'
 SHERPA_URL = f'https://codeload.github.com/k2-fsa/sherpa-onnx/tar.gz/refs/tags/v{SHERPA_VERSION}'
-SHERPA_SHA256 = '1fdd05cd2552875a2d9dae13e415447ef422d939778b89be0bc4ed83ea2b9aef'
+SHERPA_SHA256 = 'b0374cc56dbc186d442ae73d5de743bb092470b640c4c50ce7b029044c0c4fa8'
 
 
 def digest(path):
@@ -73,8 +73,8 @@ def prepare(directory):
                 if hashes:
                     entry['sha256'] = hashes[0]
                 entries.append(entry)
-    entries.append({'filename':'onnxruntime-v1.17.1.tar.gz',
-                    'url':'https://codeload.github.com/microsoft/onnxruntime/tar.gz/refs/tags/v1.17.1',
+    entries.append({'filename':'onnxruntime-v1.28.2.tar.gz',
+                    'url':'https://codeload.github.com/microsoft/onnxruntime/tar.gz/refs/tags/v1.28.2',
                     'recipe':'build-android-arm64-v8a.sh'})
     results = [sherpa]
     with ThreadPoolExecutor(max_workers=4) as pool:

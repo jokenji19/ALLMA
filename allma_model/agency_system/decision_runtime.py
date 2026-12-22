@@ -28,6 +28,7 @@ class DecisionRuntime:
         self._engine = None
         self._lock = threading.Lock()
         self._preload_lock = threading.Lock()
+        self._last_preload_attempt = float('-inf')
         self._closed = threading.Event()
         self._retry_after = 0.
         self.last = {'status':'not_used'}
@@ -59,11 +60,16 @@ class DecisionRuntime:
                              daemon=True, name='DeciderRelease').start()
         return self.status()
 
-    def preload(self, allowed):
+    def preload(self, allowed, *, min_interval=0.):
         """Start at most one speculative load and share it with a concurrent turn."""
         if (self._engine is not None or not self._active() or not allowed()
                 or not self._preload_lock.acquire(blocking=False)):
             return
+        now = time.monotonic()
+        if now - self._last_preload_attempt < min_interval:
+            self._preload_lock.release()
+            return
+        self._last_preload_attempt = now
         try:
             threading.Thread(target=self._preload, args=(allowed,), daemon=True,
                              name='DeciderPreload').start()

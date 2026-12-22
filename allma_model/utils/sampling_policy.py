@@ -43,4 +43,4 @@ def brief_answer_instruction(request):
     from .output_contract import requested_sentence_count, requested_contract
     if requested_sentence_count(request) or requested_contract(request):
         return 'Budget breve: completa soltanto la risposta nel formato richiesto, senza aggiungere sezioni o spiegazioni esterne al formato.'
-    return 'Budget breve: dai prima la conclusione e una spiegazione essenziale. Completa il punto principale, senza introduzioni o ripetizioni.'
+    return 'Scrivi direttamente ciò che serve, con i dettagli essenziali. Completa la risposta senza preamboli o ripetizioni.'

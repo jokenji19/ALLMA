@@ -6,7 +6,7 @@ from threading import RLock
 from kivy.utils import platform
 from kivy.clock import Clock
 from .speech_text import spoken_text, speech_chunks
-from .languages import language_tag
+from .languages import KOKORO_SPEAKERS, SUPERTONIC_LANGUAGES, SUPERTONIC_SPEAKERS, language_tag
 
 
 class TTSEngine:
@@ -27,8 +27,12 @@ class TTSEngine:
         self._delivery_lock = RLock()
         self.voice_choice = 'android'
         self.voice_pack = None
+        self.supertonic_pack = None
         self._natural = None
+        self._preparing = False
         self._natural_events = None
+        self._focus = None
+        self._armed = False
         if platform == 'android':
             self._init_android_tts()
         elif platform == 'macosx':
@@ -145,15 +149,67 @@ class TTSEngine:
             self._ids.discard(identifier)
             if not self._ids:
                 self.is_speaking = False
+                self._armed = False
+                if self._focus:
+                    self._focus.release()
                 self._state('idle', 'Tocca il microfono per parlare.')
+
+    @property
+    def playback_pending(self):
+        return self._armed or self.is_speaking or self._pending is not None
+
+    def _ensure_audio_focus(self):
+        """Create the JNI callback on Android's UI thread using the app class loader."""
+        if self._focus is not None:
+            return
+        from jnius import autoclass, PythonJavaClass, java_method
+        engine = self
+
+        class Events(PythonJavaClass):
+            __javainterfaces__ = ['org/allma/voice/VoiceFocus$Events']
+            __javacontext__ = 'app'
+
+            @java_method('(I)V')
+            def onLoss(self, generation):
+                def interrupted(_dt):
+                    if generation == engine._epoch and engine.playback_pending:
+                        engine.stop()
+                        engine._state('idle', 'Audio interrotto. Tocca il microfono per parlare.')
+                Clock.schedule_once(interrupted, 0)
+
+        self._focus_events = Events()
+        app = autoclass('org.kivy.android.PythonActivity').mActivity
+        self._focus = autoclass('org.allma.voice.VoiceFocus')(app, self._focus_events)
+
+    def _audio_focus(self, epoch):
+        with self._delivery_lock:
+            return bool(not self._closed and epoch == self._epoch and self._focus is not None
+                        and self._focus.acquire(epoch))
+
+    def _natural_choice(self, target_language):
+        language = language_tag(target_language).split('-')[0]
+        choice = self.voice_choice
+        if (choice == 'automatic' and language in SUPERTONIC_LANGUAGES
+                and getattr(self.supertonic_pack, 'ready', False)):
+            choice = 'supertonic_3'
+        if choice in SUPERTONIC_SPEAKERS and language in SUPERTONIC_LANGUAGES:
+            return choice, self.supertonic_pack, language
+        if language == 'it':
+            if choice == 'automatic' and getattr(self.voice_pack, 'ready', False):
+                choice = 'if_sara'
+            if choice in KOKORO_SPEAKERS:
+                return choice, self.voice_pack, language
+        return None
 
     def speak(self, text, voice_params=None, flush=True):
         text = spoken_text(text)
         if self._closed or not text: return False
         params = dict(voice_params or {})
         target_language = language_tag(params.get('language', self.language))
-        if self.voice_choice in ('if_sara', 'im_nicola') and target_language.startswith('it') and platform == 'android':
-            return self._speak_natural(text, params, flush)
+        if platform == 'android' and not params.get('_android_fallback'):
+            selected = self._natural_choice(target_language)
+            if selected:
+                return self._speak_natural(text, params, flush, *selected)
         if not self.is_ready:
             if self.last_error:
                 self._state('error', self.last_error)
@@ -165,6 +221,7 @@ class TTSEngine:
         self.last_error = None
         epoch = self._epoch
         if platform == 'android':
+            self._armed = True
             def speak_native():
                 if self._closed or epoch != self._epoch: return
                 try:
@@ -175,6 +232,13 @@ class TTSEngine:
                     selected = self.native_tts.getVoice()
                     if selected and selected.isNetworkConnectionRequired():
                         self._error('Nessuna voce offline disponibile per questa lingua. Installa i dati vocali Android.')
+                        return
+                    if selected:
+                        self.voice_name = str(selected.getName())
+                    self._ensure_audio_focus()
+                    if not self._audio_focus(epoch):
+                        if epoch == self._epoch:
+                            self._error('Audio occupato da un’altra app. Puoi leggere la risposta in chat.')
                         return
                     pitch = max(.9, min(1.1, float(params.get('pitch', 1.0))))
                     rate = max(.85, min(1.15, float(params.get('rate', 1.0))))
@@ -215,69 +279,119 @@ class TTSEngine:
             return False
         return True
 
-    def _speak_natural(self, text, params, flush):
+    def _ensure_natural(self, epoch):
+        if self._natural is None:
+            from threading import Event
+            loaded = Event()
+            errors = []
+            def load_backend():
+                try:
+                    with self._delivery_lock:
+                        if self._closed or epoch != self._epoch or self._natural is not None: return
+                        self._ensure_audio_focus()
+                        from jnius import autoclass, PythonJavaClass, java_method
+                        engine = self
+                        class Events(PythonJavaClass):
+                            __javainterfaces__ = ['org/allma/voice/KokoroVoice$Events']
+                            __javacontext__ = 'app'
+                            @java_method('(ILjava/lang/String;JLjava/lang/String;)V')
+                            def onState(self, request, state, millis, message):
+                                def deliver(dt):
+                                    with engine._delivery_lock:
+                                        if engine._closed or request != engine._epoch: return
+                                        state_name = str(state)
+                                        engine.logger.info('TTS natural_state=%s voice=%s elapsed_ms=%s', state_name, engine.voice_name, millis)
+                                        engine.is_speaking = state_name == 'speaking'
+                                        if state_name in ('idle', 'error'):
+                                            engine._armed = False
+                                            if engine._focus:
+                                                engine._focus.release()
+                                        if state_name == 'error': engine.last_error = str(message)
+                                        else:
+                                            engine.last_error = None
+                                            engine.is_ready = True
+                                        engine._state(state_name, str(message))
+                                Clock.schedule_once(deliver, 0)
+                        self._natural_events = Events()
+                        backend = autoclass('org.allma.voice.KokoroVoice')()
+                        if self._closed:
+                            backend.close(); return
+                        self._natural = backend
+                except Exception as error:
+                    errors.append(error)
+                finally:
+                    loaded.set()
+            self._ui(load_backend)
+            if not loaded.wait(8): raise RuntimeError('Supporto vocale Android non pronto.')
+            if errors: raise RuntimeError('Supporto vocale Android non disponibile.') from errors[0]
+
+    def prepare_voice(self, language):
+        """Prepare the optional local model only while entering voice mode."""
+        selected = self._natural_choice(language) if platform == 'android' else None
+        if not selected or not getattr(selected[1], 'ready', False):
+            return
+        choice, pack, _ = selected
+        from threading import Thread
+        with self._delivery_lock:
+            if self._closed or self._preparing:
+                return
+            self._preparing = True
+            epoch = self._epoch
+
+        def prepare():
+            try:
+                folder = pack.verify()
+                self._ensure_natural(epoch)
+                with self._delivery_lock:
+                    if not self._closed and epoch == self._epoch and self._natural is not None:
+                        if choice in SUPERTONIC_SPEAKERS:
+                            self._natural.prepareSupertonic(folder)
+                        else:
+                            self._natural.prepare(folder)
+            except Exception:
+                self.logger.info('Natural voice preparation unavailable', exc_info=True)
+            finally:
+                with self._delivery_lock:
+                    self._preparing = False
+        Thread(target=prepare, daemon=True, name='ALLMA-VoicePrepare').start()
+
+    def _speak_natural(self, text, params, flush, choice, pack, language):
         if flush: self.stop()
         epoch = self._epoch
         self.last_error = None
+        self._armed = True
         self._state('starting', 'Preparo la voce naturale…')
         from threading import Thread
         def prepare():
             try:
-                if not self.voice_pack: raise ValueError('Scarica prima le voci naturali.')
-                folder = self.voice_pack.verify()
+                if not pack: raise ValueError('Scarica prima le voci naturali.')
+                folder = pack.verify()
                 if self._closed or epoch != self._epoch: return
-                if self._natural is None:
-                    from threading import Event
-                    loaded = Event()
-                    errors = []
-                    def load_backend():
-                        try:
-                            with self._delivery_lock:
-                                if self._closed or epoch != self._epoch or self._natural is not None: return
-                                from jnius import autoclass, PythonJavaClass, java_method
-                                engine = self
-                                class Events(PythonJavaClass):
-                                    __javainterfaces__ = ['org/allma/voice/KokoroVoice$Events']
-                                    __javacontext__ = 'app'
-                                    @java_method('(ILjava/lang/String;JLjava/lang/String;)V')
-                                    def onState(self, request, state, millis, message):
-                                        def deliver(dt):
-                                            with engine._delivery_lock:
-                                                if engine._closed or request != engine._epoch: return
-                                                state_name = str(state)
-                                                engine.logger.info('TTS natural_state=%s voice=%s elapsed_ms=%s', state_name, engine.voice_choice, millis)
-                                                engine.is_speaking = state_name == 'speaking'
-                                                if state_name == 'error': engine.last_error = str(message)
-                                                else:
-                                                    engine.last_error = None
-                                                    engine.is_ready = True
-                                                engine._state(state_name, str(message))
-                                        Clock.schedule_once(deliver, 0)
-                                self._natural_events = Events()
-                                backend = autoclass('org.allma.voice.KokoroVoice')()
-                                if self._closed:
-                                    backend.close(); return
-                                self._natural = backend
-                        except Exception as error:
-                            errors.append(error)
-                        finally:
-                            loaded.set()
-                    self._ui(load_backend)
-                    if not loaded.wait(8): raise RuntimeError('Supporto vocale Android non pronto.')
-                    if errors: raise RuntimeError('Supporto vocale Android non disponibile.') from errors[0]
+                self._ensure_natural(epoch)
                 # Cancellation and the final Java handoff must be one operation.
                 # Otherwise a worker can enqueue audio after stop()/close() returns.
                 with self._delivery_lock:
                     if self._closed or epoch != self._epoch: return
-                    self.voice_name = self.voice_choice
+                    if not self._audio_focus(epoch):
+                        raise RuntimeError('Audio focus unavailable')
+                    self.voice_name = choice
                     rate = max(.85, min(1.15, float(params.get('rate', 1.0))))
-                    self._natural.speak(folder, text, 35 if self.voice_choice == 'if_sara' else 36,
-                                        rate, epoch, self._natural_events)
+                    if choice in SUPERTONIC_SPEAKERS:
+                        self._natural.speakSupertonic(folder, text, language, SUPERTONIC_SPEAKERS[choice],
+                                                     rate, epoch, self._natural_events)
+                    else:
+                        self._natural.speak(folder, text, KOKORO_SPEAKERS[choice], rate, epoch, self._natural_events)
             except Exception:
                 if self._closed or epoch != self._epoch: return
                 self.logger.exception('TTS natural initialization failed')
-                Clock.schedule_once(lambda dt: self._error('Voce naturale non disponibile. Scarica il pacchetto o seleziona Voce Android.')
-                                    if epoch == self._epoch and not self._closed else None, 0)
+                def recover(_dt):
+                    if epoch != self._epoch or self._closed:
+                        return
+                    if self.voice_choice == 'automatic':
+                        self.speak(text, {**params, '_android_fallback': True}, flush=True)
+                    else:
+                        self._error('Voce naturale non disponibile. Scarica il pacchetto o seleziona Voce Android.')
+                Clock.schedule_once(recover, 0)
         Thread(target=prepare, daemon=True, name='ALLMA-NaturalVoice').start()
         return True
 
@@ -288,6 +402,9 @@ class TTSEngine:
             self._pending = None
             self._ids.clear()
             self.is_speaking = False
+            self._armed = False
+            if self._focus:
+                self._focus.release()
             if self._natural: self._natural.stop()
             if self.native_tts:
                 owned = self.native_tts

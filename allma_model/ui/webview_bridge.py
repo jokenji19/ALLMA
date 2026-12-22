@@ -105,11 +105,11 @@ class WebViewBridge:
                                         self.bridge.backup_controller=BackupController(self.bridge)
                                     self.bridge.backup_controller.handle(action,effective_val)
                                     return
-                                if action in ('photo_pick', 'photo_download', 'photo_clear'):
-                                    if not hasattr(self.bridge, 'photo_controller'):
-                                        from allma_model.ui.photo_controller import PhotoController
-                                        self.bridge.photo_controller = PhotoController(self.bridge)
-                                    self.bridge.photo_controller.handle(action)
+                                if action in ('photo_pick', 'photo_download', 'photo_clear', 'photo_camera', 'photo_screen'):
+                                    self.bridge.handle_photo(action)
+                                    return
+                                if isinstance(action, str) and action.startswith(('workflow_', 'direct_')):
+                                    self.bridge.handle_workflow(action, effective_val)
                                     return
                                 if action == 'navigation_exit':
                                     self.bridge.background_app()
@@ -524,6 +524,8 @@ class WebViewBridge:
                     js = f.read()
                 with open(os.path.join(base_path, 'script_v24.js'), 'r') as f:
                     js += '\n' + f.read()
+                with open(os.path.join(base_path, 'workflow.js'), 'r') as f:
+                    js += '\n' + f.read()
                 with open(os.path.join(base_path, 'voice_controls.js'), 'r') as f:
                     js += '\n' + f.read()
                 with open(os.path.join(base_path, 'brain_geometry.js'), 'r') as f:
@@ -750,6 +752,9 @@ class WebViewBridge:
                 self.webview.setAlpha(1.0)
             self._evaluate_js('window.allmaStartup && window.allmaStartup.reveal('+
                               json.dumps({'native':True,'motion':motion})+')',None)
+            if getattr(self, 'photo_controller', None):
+                self.photo_controller.resume_share()
+            Clock.schedule_once(self._resume_workflows, .5)
             print('ALLMA startup transition ready.')
         reveal()
 
@@ -811,7 +816,10 @@ class WebViewBridge:
                 self.call_js_function('brainVisibility', 'true')
                 if self._completed_stream is not None:
                     self.call_js_function('turnFinished', self._completed_stream[1])
+                if getattr(self, 'photo_controller', None):
+                    self.photo_controller.resume_share()
                 self._start_polling()
+                Clock.schedule_once(self._resume_workflows, .5)
 
     def close(self):
         if self._closed:
@@ -824,6 +832,8 @@ class WebViewBridge:
         if getattr(self,'backup_controller',None):self.backup_controller.close()
         if getattr(self, 'photo_controller', None):
             self.photo_controller.close()
+        if getattr(self, 'workflow_controller', None):
+            self.workflow_controller.close()
         if getattr(self, '_model_import', None):
             self._model_import.close()
         if getattr(self, '_model_manager', None):
@@ -1100,6 +1110,43 @@ class WebViewBridge:
         if self._completed_stream is None or request_id > self._completed_stream[0]:
             self._completed_stream = (request_id, args)
         self.call_js_function('turnFinished', args)
+
+    def enable_photo_sharing(self):
+        if self.is_android:
+            from allma_model.ui.photo_controller import PhotoController
+            self.photo_controller = PhotoController(self)
+            self.photo_controller.bind_sharing()
+
+    def handle_photo(self, action):
+        if not hasattr(self, 'photo_controller'):
+            from allma_model.ui.photo_controller import PhotoController
+            self.photo_controller = PhotoController(self)
+        self.photo_controller.handle(action)
+
+    def handle_workflow(self, action, payload):
+        from allma_model.ui.workflow_controller import WORKFLOW_ACTIONS, WorkflowController
+        if action in WORKFLOW_ACTIONS:
+            if not hasattr(self, 'workflow_controller'):
+                self.workflow_controller = WorkflowController(self)
+            self.workflow_controller.handle(action, payload)
+
+    def _resume_workflows(self, _dt):
+        if self._closed or not self.running or not self._startup_revealed:
+            return
+        from pathlib import Path
+        database = Path(self.core.db_path).resolve().parent / 'percorsi/percorsi.sqlite3'
+        if not database.is_file():
+            return
+        if not hasattr(self, 'workflow_controller'):
+            from allma_model.ui.workflow_controller import WorkflowController
+            self.workflow_controller = WorkflowController(self)
+        self.workflow_controller.resume_local()
+
+    def remember_visual_observation(self, text, source):
+        from allma_model.ui.workflow_controller import WorkflowController
+        if not hasattr(self, 'workflow_controller'):
+            self.workflow_controller = WorkflowController(self)
+        self.workflow_controller.observe(text, source)
 
     def update_voice_internal_state(self, payload):
         if not self.webview:
@@ -1413,7 +1460,7 @@ class WebViewBridge:
                 done(False)
         copy_ui()
 
-    def share_text_content(self, text, subject="ALLMA Benchmark Result"):
+    def share_text_content(self, text, subject="ALLMA Benchmark Result", *, chooser_title="Salva Report con..."):
         """Apre il menu di condivisione nativo Android con il testo fornito."""
         if not self.is_android:
             print("[SHARE] Text sharing unavailable on this platform")
@@ -1438,7 +1485,7 @@ class WebViewBridge:
                 sendIntent.putExtra(Intent.EXTRA_SUBJECT, String(subject))
                 
                 # Create Chooser
-                chooser = Intent.createChooser(sendIntent, String("Salva Report con..."))
+                chooser = Intent.createChooser(sendIntent, String(chooser_title))
                 
                 # Start Activity
                 PythonActivity = autoclass('org.kivy.android.PythonActivity')

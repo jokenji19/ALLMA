@@ -182,7 +182,8 @@ def test_independent_question_keeps_unrelated_requests_out_of_first_pass_and_rep
         assert 'Zlatan' not in call.kwargs['prompt']
         assert question in call.kwargs['prompt']
         assert core._language_instruction(language) in call.kwargs['prompt']
-    assert core.decision_runtime.route.call_args.args[1] == []
+    core.decision_runtime.route.assert_not_called()
+    assert reply.metadata['decision']['source'] == 'standalone_request'
     assert 'action_cycle' not in reply.metadata['decision']
     assert memory.messages[0].content == '¿Quién es Zlatan Ibrahimović?'
 
@@ -567,3 +568,72 @@ def test_canonical_followup_prompt_includes_user_evidence_once_in_system_and_use
     assert request in user_prompt and QUESTION in user_prompt
     assert request not in system_prompt and QUESTION not in system_prompt
     assert QUESTION in workspace.instruction(user_prompt='Richiesta trasformata')
+
+
+def test_resuming_topic_preserves_user_evidence_and_keeps_model_reasoning_path(core):
+    owner = 'test-owner'
+    cid = core.start_conversation(owner)
+    other = core.start_conversation(owner)
+    earlier = 'Il plastico del faro richiede colla bianca.'
+    correction = 'Sul plastico del faro, rettifica: serve la colla trasparente.'
+    core.conversational_memory.store_message(cid, earlier, {}, 'user', owner)
+    core.conversational_memory.store_message(cid, correction, {}, 'user', owner)
+    core.conversational_memory.store_message(other, 'Il plastico del faro richiede colla verde.', {}, 'user', owner)
+    for i in range(24):
+        core.conversational_memory.store_message(cid, f'Appunto {i} sulla passeggiata.', {}, 'user', owner)
+        core.conversational_memory.store_message(cid, 'Quando vuoi puoi riprendere la passeggiata.', {}, 'assistant', owner)
+    core._llm.generate.return_value = 'Prendi la colla trasparente per il plastico.'
+    result = core.process_message(owner, cid, 'Riprendiamo il plastico del faro. Quale colla dovevo prendere?')
+    assert result.is_valid
+    audited = result.metadata['decision']
+    assert audited['source'] == 'conversation_thread'
+    assert len(audited['conversation_thread']['evidence']) == 2
+    assert 'task_reasoning_mode' not in audited
+    args = core._llm.generate.call_args.kwargs
+    assert earlier not in args['prompt'] and correction in args['prompt']
+    assert 'colla verde' not in args['prompt'] and 'Appunto 23 sulla passeggiata' not in args['prompt']
+    core._llm.generate.assert_called_once()
+
+
+def test_pragmatic_response_rescues_a_model_that_borrows_the_users_experience(core):
+    owner = 'test-owner'
+    cid = core.start_conversation(owner)
+    core._llm.generate.return_value = 'I missed the deadline because my printer jammed. What a day.'
+    prompt = 'The printer jammed again and I missed the deadline. Just perfect.'
+    result = core.process_message(owner, cid, prompt)
+    assert result.is_valid
+    assert result.content == 'Of course it picked the worst possible moment.'
+    assert result.metadata['source'] == 'host_dialogue_response'
+    assert result.metadata['turn_review']['repair_status'] == 'host_dialogue_response'
+    assert result.metadata['decision']['conversation_thread']['cue'] == 'contrast'
+    core._llm.generate.assert_called_once()
+
+
+def test_pragmatic_positive_report_survives_a_candidate_in_the_wrong_voice(core):
+    owner = 'test-owner'
+    cid = core.start_conversation(owner)
+    core._llm.generate.return_value = 'Sono arrivato in orario e ho preso l’ultimo autobus.'
+    prompt = 'Il treno è arrivato in orario e ho preso anche l’ultimo autobus. Che fortuna.'
+    result = core.process_message(owner, cid, prompt)
+    assert result.content == 'Meno male, è andata bene!'
+    assert result.metadata['source'] == 'host_dialogue_response'
+    assert result.metadata['decision']['conversation_thread']['cue'] == 'positive_outcome'
+    core._llm.generate.assert_called_once()
+
+
+def test_standalone_route_keeps_referenced_requests_with_the_decider():
+    for prompt in ('Spiega perché un thermos trattiene il calore.',
+                   'Scrivi una guida per organizzare un archivio fotografico.',
+                   'Scrivi una guida per le scansioni. Numera i due passaggi in questo ordine: scansione, verifica.',
+                   'Write a guide to making tea. Number the two steps in this order: heating, steeping.'):
+        workspace = TurnWorkspace.build(prompt, DialogueContinuity(prompt, []))
+        assert workspace.has_standalone_route(prompt)
+    for prompt in ('Spiega perché lui lo ha fatto.',
+                   'Scrivi una guida per ordinare i documenti che ti ho mostrato.',
+                   'Come funziona questa fotocamera?',
+                   'Ti avevo detto come funziona il riscaldamento?',
+                   'Scrivi una guida per le scansioni. Numera i due passaggi in questo ordine.',
+                   'Scrivi una guida per le scansioni. Numera i due passaggi in questo ordine: scansione, verifica. '
+                   'Riprendi anche quello che ti ho detto.'):
+        workspace = TurnWorkspace.build(prompt, DialogueContinuity(prompt, []))
+        assert not workspace.has_standalone_route(prompt)

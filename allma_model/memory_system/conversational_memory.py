@@ -159,12 +159,13 @@ class ConversationalMemory:
                    'role':message.role,'conversation_id':message.conversation_id,'user_id':uid},
                    'timestamp':message.timestamp,'source_key':key}
 
-    def search_user_reports(self,user_id,message,top_k=3):
+    def search_user_reports(self,user_id,message,top_k=3,*,conversation_id=None):
         """Search once; only current, attributed history can become evidence."""
+        scope = {'conversation_id': conversation_id} if conversation_id is not None else {}
         with self.lock:
             if self._history_store is None:
                 return self.vector_engine.search(user_id=user_id,query=message,top_k=top_k,
-                    use_expansion=True,allowed_roles=('user',),exclude_query_replays=True)
+                    use_expansion=True,allowed_roles=('user',),exclude_query_replays=True,**scope)
             if self._load_error is not None or self._history_store.read_error is not None:
                 from allma_model.utils.persistence import StateRecoveryRequired
                 raise StateRecoveryRequired('History must be recovered before searching user reports')
@@ -172,8 +173,11 @@ class ConversationalMemory:
             with self._history_store.connect(readonly=True) as db:
                 db.execute('BEGIN');self._history_store._check_generation(db)
                 raw=self.vector_engine.search(user_id=user_id,query=message,top_k=top_k,
-                    use_expansion=True,allowed_roles=('user',),exclude_query_replays=True)
+                    use_expansion=True,allowed_roles=('user',),exclude_query_replays=True,**scope)
                 verified=self._history_store.verified_sources(db,raw,user_id)
+                if conversation_id is not None:
+                    verified = [record for record in verified
+                                if record['metadata']['conversation_id'] == conversation_id]
                 if len(verified)!=len(raw):self._projection_stale=True
                 return verified
 
@@ -834,14 +838,20 @@ class ConversationalMemory:
         )
         return conversation_id
 
-    def update_context(self, conversation_id: str, context: Dict[str, Any]) -> None:
+    def context_value(self, user_id: str, conversation_id: str, key: str):
+        with self.lock:
+            return next((row.metadata.get(key) for row in self.conversations.get(user_id, ())
+                         if row.id == conversation_id and isinstance(row.metadata, dict)), None)
+
+    def update_context(self, conversation_id: str, context: Dict[str, Any], *, user_id=None) -> None:
         if not conversation_id:
             raise ValueError("Conversation ID è richiesto")
         if context is None:
             return
 
         with self.lock:
-            for uid, convs in self.conversations.items():
+            groups = self.conversations.values() if user_id is None else (self.conversations.get(user_id, ()),)
+            for convs in groups:
                 for c in convs:
                     if c.id == conversation_id:
                         if not isinstance(context, dict):

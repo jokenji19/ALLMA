@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 
+from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.core.text import LabelBase
 from kivy.graphics.texture import Texture
@@ -90,9 +91,9 @@ class CircularProgress(Widget):
         with self.canvas:
             Color(.28, .26, .23, .12)
             self._track = Line(circle=(0, 0, 1), width=dp(1.3))
-            self._fill_color = Color(.60, .41, .31, 0)
+            self._fill_color = Color(.21, .39, .35, 0)
             self._fill = Line(points=[0, 0, .01, .01], width=dp(1.5), cap='round')
-            self._dot_color = Color(.60, .41, .31, 0)
+            self._dot_color = Color(.21, .39, .35, 0)
             self._dot = Ellipse(size=(dp(3), dp(3)))
         self.bind(pos=self._draw, size=self._draw, value=self._draw, max=self._draw,
                   phase=self._draw, indeterminate=self._sync_activity, suspended=self._sync_activity, parent=self._sync_activity)
@@ -141,11 +142,11 @@ class StartupPanel(FloatLayout):
             item.bind(size=lambda widget, size: setattr(widget, 'text_size', size))
             self.card.add_widget(item)
             return item
-        self.brand = label('ALLMA', '15sp', 30, (.22, .21, .19, 1))
+        self.brand = label('ALLMA', '16sp', 30, (.21, .39, .35, 1))
         self.illustration = FeatheredImage(source=str(ASSETS / 'images/startup-connection.png'),
                                   fit_mode='contain', size_hint_y=None, height=dp(230))
         self.card.add_widget(self.illustration)
-        self.title = label('Uno spazio per\npensare insieme.', '22sp', 64, (.24, .23, .21, 1))
+        self.title = label('Pensare insieme.', '26sp', 64, (.24, .23, .21, 1))
         row = BoxLayout(size_hint_y=None, height=dp(60))
         self.progress_row = row
         row.add_widget(Widget())
@@ -161,6 +162,9 @@ class StartupPanel(FloatLayout):
         self.bind(pos=self._layout, size=self._layout)
         self._percent_changed()
         self._layout()
+        if native_motion_allowed():
+            self.illustration.opacity = .70
+            Animation(opacity=1, duration=.38, t='out_cubic').start(self.illustration)
 
     def _percent_changed(self, *args):
         self.percent_label.text = f'{min(100, max(0, self.progress_bar.value)):.0f}%'
@@ -204,6 +208,8 @@ class StartupPanel(FloatLayout):
         self.progress_bar.indeterminate = busy
 
     def stop(self):
+        Animation.cancel_all(self.illustration, 'opacity')
+        self.illustration.opacity = 1
         self.progress_bar.suspended = True
         self.progress_bar.indeterminate = False
 
