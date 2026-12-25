@@ -19,6 +19,8 @@ _support_spec.loader.exec_module(_support)
 class NumpyRecipe(_support.HostBuildPrerequisites, UpstreamNumpyRecipe):
     hostpython_prerequisites = [
         *UpstreamNumpyRecipe.hostpython_prerequisites,
+        # With --no-isolation the build backend checks the host interpreter.
+        'Cython>=3.0.6,<3.2',
         'meson-python>=0.15.0',
     ]
     extra_build_args = [*UpstreamNumpyRecipe.extra_build_args, '--no-isolation']

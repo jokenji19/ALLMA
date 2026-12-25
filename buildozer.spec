@@ -38,7 +38,7 @@ android.numeric_version = 102718
 # NOTE: Heavy ML libraries (torch, transformers, llama-cpp-python) and numpy are excluded
 # These will be downloaded# (list) Application requirements
 # Build 136: Full Restoration (Standard + Graphics + Math)
-requirements = python3==3.11.8,hostpython3==3.11.8,kivy==2.3.1,sqlite3,libbz2,requests,plyer,kivymd==1.2.0,pillow,numpy,llamacpp_android,opencl_link,diskcache,typing_extensions,jinja2,markupsafe,pytz
+requirements = python3==3.11.8,hostpython3==3.11.8,kivy==2.3.1,sqlite3,libbz2,requests,plyer,kivymd==1.2.0,pillow,numpy,llamacpp_android,opencl_link,diskcache,typing_extensions,jinja2,markupsafe==3.0.4,pytz
 
 # (str) Python for android branch to use, if not master, useful to try new features
 p4a.branch = develop
