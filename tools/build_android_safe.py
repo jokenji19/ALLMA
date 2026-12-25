@@ -84,8 +84,43 @@ def save_state(state_path: Path, state: dict):
         json.dump(state, handle)
 
 
+def android_ci_java(env):
+    """LiteRT-LM exposes Java 21 classes. The Kivy container ships Java 17."""
+    if env.get("APP_ANDROID_SDK_PATH") != "/opt/allma-android-sdk":
+        return
+    import shutil
+    import tempfile
+    from urllib.request import urlopen
+
+    archive_url = ("https://github.com/adoptium/temurin21-binaries/releases/download/"
+                   "jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz")
+    expected = "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e"
+    home = Path.home() / ("temurin-21-" + expected[:12])
+    if not (home / "bin/javac").is_file():
+        with tempfile.TemporaryDirectory(dir=home.parent) as tmp:
+            archive = Path(tmp) / "jdk.tar.gz"
+            with urlopen(archive_url, timeout=120) as response, archive.open("wb") as target:
+                shutil.copyfileobj(response, target)
+            with archive.open("rb") as source:
+                digest = hashlib.sha256()
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+                if digest.hexdigest() != expected:
+                    raise RuntimeError("Unexpected Temurin JDK archive digest")
+            staging = Path(tmp) / "jdk"
+            staging.mkdir()
+            subprocess.run(["tar", "-xzf", str(archive), "--strip-components=1", "-C", str(staging)],
+                           check=True)
+            staging.rename(home)
+    env["JAVA_HOME"] = str(home)
+    env["PATH"] = str(home / "bin") + os.pathsep + env["PATH"]
+    subprocess.run([str(home / "bin/javac"), "-version"], env=env, check=True)
+
+
 def run_command(command: list):
     env=dict(os.environ)
+    if command[0] == 'buildozer':
+        android_ci_java(env)
     env.setdefault('PIP_CONSTRAINT',str(ROOT/'android-build-constraints.txt'))
     result = subprocess.run(command, cwd=ROOT, env=env)
     if result.returncode != 0:
