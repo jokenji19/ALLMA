@@ -1764,7 +1764,7 @@ window.streamBatch = function (events) {
     }
 };
 
-function attachUnresolvedTurn(wrapper, origin = null) {
+function attachUnresolvedTurn(wrapper, origin = null, preview = '') {
     if (!wrapper || wrapper.querySelector('.turn-unresolved')) return;
     // An execution outcome belongs to UI, not to ALLMA's spoken answer.
     const content = wrapper.querySelector('.content');
@@ -1781,6 +1781,20 @@ function attachUnresolvedTurn(wrapper, origin = null) {
         detail.textContent = label.title;
         state.append(detail);
     }
+    if (origin?.kind === 'incomplete' && origin.reason === 'format_mismatch'
+            && origin.keep_preview === true && preview.trim()) {
+        // Only keep the answer already sent to this bubble, never the thought stream.
+        const draft = document.createElement('details');
+        draft.className = 'layout-preview';
+        draft.open = true;
+        const summary = document.createElement('summary');
+        summary.textContent = 'Testo provvisorio';
+        const text = document.createElement('div');
+        text.style.whiteSpace = 'pre-wrap';
+        text.textContent = preview;
+        draft.append(summary, text);
+        wrapper.appendChild(draft);
+    }
     const restoreQuestion = resend => {
         if (chatBusy || newChatPending || messageInput.value.trim()) return;
         let previous = wrapper.previousElementSibling;
@@ -1794,7 +1808,7 @@ function attachUnresolvedTurn(wrapper, origin = null) {
     const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = 'Modifica domanda';
     edit.addEventListener('click', () => restoreQuestion(false));
     state.prepend(label); state.append(edit); wrapper.appendChild(state);
-    if (['identity_conflict', 'inference_error', 'validation_unavailable', 'empty_answer'].includes(origin?.reason)) {
+    if (origin?.keep_preview || ['identity_conflict', 'inference_error', 'validation_unavailable', 'empty_answer'].includes(origin?.reason)) {
         const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Riprova';
         retry.addEventListener('click', () => restoreQuestion(true));
         state.append(retry);
@@ -1829,8 +1843,8 @@ window.endStream = function (finalContent, requestId = null, status = null, plan
             thoughtBuffer = '';
         }
         if (typeof finalContent === 'string' && bubble) {
-            const displayContent = status === 'cancelled'
-                ? (bubble.rawFullText || '') + responseBuffer : finalContent;
+            const preview = (bubble.rawFullText || '') + responseBuffer;
+            const displayContent = status === 'cancelled' ? preview : finalContent;
             responseBuffer = '';
             bubble.rawFullText = displayContent;
             // Final text is authoritative even if the token stream was revised.
@@ -1846,7 +1860,7 @@ window.endStream = function (finalContent, requestId = null, status = null, plan
             recordAnswerFrame(bubble, true);
             lastChatDelivery = {requestId, timing, generation: generationTiming};
             if (!displayContent.trim() && status !== 'cancelled') {
-                attachUnresolvedTurn(wrapper, origin);
+                attachUnresolvedTurn(wrapper, origin, status === 'format_mismatch' ? preview : '');
             }
         }
         if (wrapper) {

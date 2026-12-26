@@ -237,3 +237,20 @@ def test_existential_clause_cannot_hide_a_later_personal_claim():
 @pytest.mark.parametrize('answer', ['Ci sono stata al mare ieri.', 'Vi sono già stata al mare ieri.'])
 def test_locative_first_person_is_not_exempted_as_existential(answer):
     assert borrowed_user_experience(answer, 'Sono stata al mare ieri.')
+
+
+def test_markdown_number_inside_emphasis_keeps_examples_and_section_order():
+    from allma_model.utils.output_contract import requested_layout
+    layout = requested_layout('Numera i tre passaggi in questo ordine: raccolta, revisione e consegna. '
+                              'Chiudi con la riga «Fatto».')
+    text = ('### **1. Raccolta**\nAzione: raccogli le foto.\n'
+            '2. **Revisione:** Controlla i nomi.\n'
+            '**3) Consegna:** Invia il file.')
+    expected = ('### 1. **Raccolta**\nAzione: raccogli le foto.\n'
+                '2. **Revisione**: Controlla i nomi.\n'
+                '3. **Consegna**: Invia il file.\n\nFatto')
+    assert layout.render(text) == (expected, True)
+    assert layout.render(expected) == (expected, True)
+    assert layout.render(text.replace('3)', '4)')) == (expected, True)
+    for wrong in (text.replace('Raccolta', 'Consegna'), text.replace('Raccolta', 'Altro'), text.split('**3)')[0]):
+        assert layout.render(wrong) == (wrong, False)

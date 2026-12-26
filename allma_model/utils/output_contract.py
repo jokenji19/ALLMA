@@ -80,6 +80,12 @@ _SECTION_HEADING = re.compile(
     r'^(?P<indent> {0,3})(?P<heading>#{1,6}[ \t]+)?'
     r'(?P<marker>(?P<number>[1-9][0-9]{0,2})[.)][ \t]+|[-+*][ \t]+)?'
     r'(?P<label>\*{0,2}[^\W\d_][^:\n*]{0,60}?\*{0,2})[ \t]*(?P<colon>:|$)', re.M)
+# Markdown often puts the ordinal or separator inside the bold span.
+# Only canonicalize a known label. Its number still has to pass the order checks.
+_MARKDOWN_STEP = re.compile(
+    r'^(?P<prefix> {0,3}(?:#{1,6}[ \t]+)?)'
+    r'(?P<outer>\*\*)?(?P<number>[1-9]\d{0,2})[.)][ \t]+'
+    r'(?(outer)|\*\*)(?P<label>[^*\n:]{1,60}?)(?P<colon>:?)\*\*(?=[ \t]*(?:$|:)|[ \t]+)', re.M)
 _CODE_BLOCK = re.compile(r'^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*(?=\n|$)', re.M | re.S)
 _CODE_FENCE = re.compile(r'^ {0,3}(?:```|~~~)', re.M)
 _LAYOUT_NUMBERS = ('uno due tre quattro cinque sei sette otto nove dieci undici dodici '
@@ -121,6 +127,20 @@ class RequestedLayout:
                 plain = (plain[:start] + plain[end:]).strip('\n')
         if self.labels:
             expected = [_label_key(label) for label in self.labels]
+            def canonical_step(match):
+                label = match['label'].strip()
+                if _label_key(label) not in expected:
+                    return match[0]
+                return f"{match['prefix']}{match['number']}. **{label}**{match['colon']}"
+
+            if '**' in plain:
+                # Match only outside code. Offsets in plain and body must stay aligned.
+                edits = [(step.start(), step.end(), canonical_step(step))
+                         for step in _MARKDOWN_STEP.finditer(plain)]
+                for start, end, fixed in reversed(edits):
+                    if fixed != plain[start:end]:
+                        body = body[:start] + fixed + body[end:]
+                        plain = plain[:start] + fixed + plain[end:]
             headings = [match for match in _SECTION_HEADING.finditer(plain)
                         if match['colon'] or match['marker'] or match['heading']
                         or _label_key(match['label']) in expected]

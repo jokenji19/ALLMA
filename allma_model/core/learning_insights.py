@@ -61,6 +61,10 @@ def response_origin(metadata, valid=True):
         }
         if reason in failures:
             label,detail=failures[reason]
+            if (reason == 'format_mismatch'
+                    and ((meta.get('turn_review') or {}).get('answer_layout') or {}).get('keep_preview') is True):
+                return {'kind':'incomplete','label':'Bozza da rivedere','reason':reason,'keep_preview':True,
+                        'detail':'Controlla i passaggi. La struttura della guida non corrisponde alla richiesta.'}
             return {'kind':'incomplete','label':label,'detail':detail,'reason':reason}
         if reason == 'factual_conflict':
             claim = (meta.get('turn_review') or {}).get('factual_claim') or {}

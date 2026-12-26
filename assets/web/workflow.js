@@ -4,9 +4,9 @@
     const dialog = el('workflow-dialog');
     const sections = {media: 'Immagini', direct: 'Diretta', work: 'Percorsi'};
     const states = {raccolta: 'In raccolta', pronto: 'Da confermare', approvato: 'Salvataggio confermato', sospeso: 'In pausa', completato: 'Completato'};
-    const sources = {schermo: 'Schermo condiviso', fotocamera: 'Fotocamera', galleria: 'Galleria', documento: 'PDF · prima pagina', utente: 'Nota'};
+    const sources = {schermo: 'Schermo condiviso', fotocamera: 'Fotocamera', galleria: 'Galleria', documento: 'PDF · prima pagina', utente: 'Nota', chat: 'Chat', voce: 'Voce'};
     let timer, awaiting, busy = false, current, observation, approval;
-    let projection = 'idle';
+    let projection = 'idle', linked = null, proposal = null;
 
     function action(name, data = {}) {
         if (window._nativeUpdateReply?.reserved || !window.pyBridge) return;
@@ -55,9 +55,14 @@
         const collecting = state === 'raccolta' || state === 'pronto';
         el('workflow-note').hidden = !collecting;
         el('workflow-approval').hidden = !['pronto', 'approvato', 'completato'].includes(state);
-        el('workflow-export').hidden = state !== 'pronto';
+        el('workflow-export').hidden = state !== 'pronto' || !!proposal;
         el('workflow-view').hidden = state !== 'completato';
         el('workflow-share').hidden = state !== 'completato';
+        el('workflow-link').hidden = !collecting && state !== 'completato';
+        el('workflow-link').textContent = linked ? 'Scollega dalla chat' : 'Usa in chat e voce';
+        el('workflow-tip').hidden = !linked || !collecting;
+        el('workflow-change').hidden = !proposal;
+        el('workflow-change-text').textContent = proposal?.description || '';
         el('workflow-pause').hidden = !collecting;
         el('workflow-resume').hidden = state !== 'sospeso';
         el('workflow-keep').hidden = !observation || !collecting;
@@ -135,6 +140,14 @@
             projection = payload.projection;
             renderProjection();
         }
+        if ('linked' in payload) linked = payload.linked;
+        if ('proposal' in payload) proposal = payload.proposal;
+        if ('linked' in payload || 'proposal' in payload) {
+            for (const chip of document.querySelectorAll('.work-link')) {
+                chip.hidden = !linked;
+                chip.textContent = linked ? (proposal ? 'Conferma modifica · ' : 'Percorso · ') + linked : '';
+            }
+        }
         if ('observation' in payload) observation = payload.observation;
         if ('notice' in payload) {
             el('workflow-notice').textContent = payload.notice;
@@ -145,6 +158,14 @@
     };
 
     document.querySelectorAll('[data-workflow-open]').forEach(button => button.addEventListener('click', () => open(button.dataset.workflowOpen)));
+    el('workflow-link').addEventListener('click', () => {
+        if (current) action(linked ? 'workflow_unlink' : 'workflow_link', {id: current.id});
+    });
+    for (const command of ['apply', 'discard']) {
+        el('workflow-' + command).addEventListener('click', () => {
+            if (proposal) action('workflow_' + command, {token: proposal.token});
+        });
+    }
     el('workflow-close').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => clearInterval(timer));
     document.addEventListener('visibilitychange', () => {

@@ -195,3 +195,12 @@ def test_endurance_does_not_label_an_empty_time_window_as_complete(tmp_path,monk
     assert run.manifest['summary']['workload_complete'] is False
     assert run.manifest['summary']['stop_reason']=='window_ended_with_pending_tasks'
     assert not run.source._benchmark_active
+
+
+def test_only_explicitly_retained_layout_previews_are_visible():
+    review = {'answer_layout': {'keep_preview': True}}
+    meta = {'output_guard': {'reason':'format_mismatch'}, 'turn_review':review}
+    assert response_origin(meta, False)['keep_preview']
+    meta['output_guard']['reason'] = 'identity_conflict'
+    assert 'keep_preview' not in response_origin(meta, False)
+    assert 'keep_preview' not in response_origin({'output_guard':{'reason':'format_mismatch'}}, False)

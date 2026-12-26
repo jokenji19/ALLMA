@@ -5,7 +5,7 @@ import hashlib
 from .chat_signals import QUESTION_MARKS, read_chat_signals
 from .dialogue_recovery import dialogue_history, explanation_request, unanswered_attempt
 
-POLICY_VERSION = 8
+POLICY_VERSION = 9
 _CONTINUE = re.compile(r'^(?:continua|prosegui|completa)(?: la risposta precedente| dal punto| da dove| senza ripetere|$)')
 _REVISION_CUE = re.compile(
     r"\b(?:fall[oa] (?:ancora )?pi[uù]|rendil[oa] pi[uù]|mantieni lo stesso tono|"
@@ -122,8 +122,14 @@ class DialogueContinuity:
         history = dialogue_history(history)
         pending = unanswered_attempt(attempts)
         self.message = message
-        from .conversation_thread import ConversationThread
+        self.generation_frame = None
+        self.viewpoint = None
+        from .conversation_thread import ConversationThread, chat_focus
         self.thread = ConversationThread.read(message, history)
+        # A question mark anywhere in the assistant's previous turn used to
+        # capture even a new question, a self-repair or a sarcastic aside.
+        self.chat_focus = chat_focus(self.thread, message, history)
+        self.redirects_question = self.chat_focus in ('reference', 'revision', 'tone')
         self.chat_signals = read_chat_signals(message)
         self.correction = bool(re.search(
             r'\b(?:già chiesto|già risposto|ti ho risposto|te l ho (?:detto|già detto)|'
@@ -227,7 +233,8 @@ class DialogueContinuity:
         self.preceding_questions = questions(self.previous_answer) if pending_context else ()
         self.question_task = self.checkin_task
         if (self.question_task is None and self.mode in ('request','retry')
-                and self.chat_signals.reaction != 'question_marks' and not self.thread.breaks_pending_question):
+                and self.chat_signals.reaction != 'question_marks' and not self.thread.breaks_pending_question
+                and not self.redirects_question):
             self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'
@@ -304,7 +311,7 @@ class DialogueContinuity:
         """Buffer a matching prefix until divergence; do not leak a full duplicate."""
         if self.thread.cue:
             from .dialogue_output import hold_conversational_opening
-            if hold_conversational_opening(answer, self.message) or not self.thread.usable_reaction(answer):
+            if hold_conversational_opening(answer, self.message) or self.thread.rejected_opening(answer):
                 return True
         return (self.irrelevant_arithmetic(answer) or
                 (self.check_duplicate and self.previous.startswith(normalized(answer))))

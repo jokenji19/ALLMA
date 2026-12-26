@@ -183,3 +183,21 @@ def test_short_arithmetic_cannot_answer_a_new_explicit_explanation():
     assert not guard.duplicate('La luce si separa nei colori attraversando le gocce.')
     assert not DialogueContinuity('Spiegami il calcolo precedente',history('Quanto fa 18 + 24?','42')).duplicate('18 + 24 = 42')
     assert not DialogueContinuity('Quanto fa 6 * 7?',history('Quanto fa 18 + 24?','42')).duplicate('42')
+
+
+def test_incomplete_turn_marker_stays_out_of_followups_and_the_stream():
+    from allma_model.utils.dialogue_output import project_answer
+    from allma_model.utils.answer_stream import AnswerStream
+    guard = DialogueContinuity('Ho sbagliato scatola, era di mio fratello.', [])
+    label = '[Risposta precedente incompleta, non una conclusione verificata.]'
+    answer = 'Allora quella era di tuo fratello.'
+    assert project_answer(label+'\n'+answer, guard.message, guard).text == answer
+    events=[]
+    stream=AnswerStream(guard.message,events.append,guard)
+    for fragment in ('[Risposta precedente', ' incompleta, non una conclusione verificata.', ']\n', answer):
+        stream.feed(fragment)
+    stream.feed('',final=True)
+    visible=''.join(event['content'] for event in events)
+    assert visible.strip()==answer
+    assert project_answer(label,'Ripeti '+label,guard).text==label
+    assert project_answer('[Nuovo evento: Milano] Domani torno.',guard.message,guard).text.startswith('[Nuovo evento:')

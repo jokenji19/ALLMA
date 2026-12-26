@@ -16,7 +16,7 @@ from .handoff import handoff_roster
 
 
 SOURCES = {'schermo': 'Schermo condiviso', 'fotocamera': 'Fotocamera', 'documento': 'Documento condiviso · prima pagina',
-           'galleria': 'Galleria', 'utente': 'Nota dell’utente'}
+           'galleria': 'Galleria', 'utente': 'Nota dell’utente', 'chat': 'Chat', 'voce': 'Voce'}
 _AMOUNT = re.compile(r'[+-]?[0-9]{1,9}(?:[.,][0-9]{1,2})?\Z')
 _KEY = re.compile(r'[a-f0-9]{32}\Z')
 _MODULES = ('osserva', 'verifica', 'riepiloga')
@@ -70,7 +70,7 @@ class WorkStore:
                        (key, clean, time.time(), 'raccolta', '[]', 0))
         return key
 
-    def add(self, work_id, text, source, event, amount=''):
+    def add(self, work_id, text, source, event, amount='', *, expected_revision=None):
         text, amount = text.strip(), amount.strip()
         if source not in SOURCES or not text or len(text) > 16000 or not 1 <= len(event) <= 100:
             raise ValueError('Osservazione non valida o troppo lunga.')
@@ -80,6 +80,8 @@ class WorkStore:
                  'amount': str(Decimal(amount.replace(',', '.'))) if amount else ''}
         with self._connect(write=True) as db:
             work = self._record(db.execute('SELECT * FROM work WHERE id=?', (work_id,)).fetchone())
+            if expected_revision is not None and work['revision'] != expected_revision:
+                raise ValueError('Il percorso è cambiato. Controlla le voci e riprova.')
             if any(row['event'] == event for row in work['items']):
                 return False
             if work['status'] not in ('raccolta', 'pronto'):
@@ -89,6 +91,21 @@ class WorkStore:
             db.execute("UPDATE work SET items=?, updated=?, status='raccolta', revision=revision+1, digest=NULL WHERE id=?",
                        (json.dumps(work['items'] + [entry], ensure_ascii=False), time.time(), work_id))
         return True
+
+    def change_amount(self, work_id, revision, event, amount):
+        """Apply one reviewed correction without modifying the original observation."""
+        if not _AMOUNT.fullmatch(amount):
+            raise ValueError('Importo non valido.')
+        with self._connect(write=True) as db:
+            work = self._record(db.execute('SELECT * FROM work WHERE id=?', (work_id,)).fetchone())
+            if work['revision'] != revision or work['status'] not in ('raccolta', 'pronto'):
+                raise ValueError('Il percorso è cambiato. Controlla di nuovo gli importi.')
+            item = next((row for row in work['items'] if row['event'] == event), None)
+            if item is None:
+                raise ValueError('Osservazione non disponibile.')
+            item['amount'] = str(Decimal(amount.replace(',', '.')))
+            db.execute("UPDATE work SET items=?, updated=?, status='raccolta', revision=revision+1, digest=NULL WHERE id=?",
+                       (json.dumps(work['items'], ensure_ascii=False), time.time(), work_id))
 
     def transition(self, work_id, expected, target):
         with self._connect(write=True) as db:

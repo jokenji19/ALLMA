@@ -140,7 +140,7 @@ _BACKEND_AS_IDENTITY = re.compile(
     r"(?:^|[.!?;]\s+|\n)\s*(?:[-*•]\s+)?"
     r"(?:(?:no|s[iì]|yes|oui|non|nein|ja|sim|não|certo|claro|well|in realtà|en realidad)\s*[,，]\s*)?"
     r"(?:"
-    r"(?:(?:io )?sono|mi chiamo allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?"
+    r"(?:(?:io )?sono(?: (?:anche|solo|soltanto|semplicemente|proprio|in realtà|entramb[ei]|tutt[ei] e due)\s*[,–—]?)?|mi chiamo allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?"
     r"(?:un|il)\s+modello(?: di (?:linguaggio|intelligenza artificiale)| linguistico| (?:ia|ai))\b|"
     r"(?:i am|i['’]m|my name is allma\s*[,–—])\s+(?:allma\s*[,–—]\s+)?"
     r"(?:an?|the)\s+(?:large\s+)?(?:language model|(?:ai|artificial intelligence) model|llm)\b|"

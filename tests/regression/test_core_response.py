@@ -2424,3 +2424,33 @@ def test_numerical_range_and_single_budget_update_keep_independent_boundaries(co
     assert update.is_valid and 'Esclusi: Rame (prezzo 750 €)' in update.content
     assert update.metadata['generation']['llm_used'] is False
     core._llm.generate.assert_not_called()
+
+
+def test_explicit_material_skips_outdated_turns_only_during_its_review(core):
+    session = core.start_conversation('u')
+    core.conversational_memory.store_message(session, 'Leggi solo il prezzo nella foto del cartello.', {}, 'user', 'u')
+    core.conversational_memory.store_message(session, 'La vecchia osservazione valeva 94,75 euro.', {}, 'assistant', 'u')
+    engine = core._llm = MemoryProbeEngine('La consegna è inclusa nella seconda offerta.')
+    report = '{"voce":2,"testo":"consegna inclusa","importo_confermato":"85.00"}'
+    question = 'Analizza le note del percorso. In quale offerta è inclusa la consegna?'
+    result = core.process_message('u', session, question, local_material=report)
+    assert result.is_valid
+    assert [row['role'] for row in engine.messages] == ['system','user']
+    assert report in engine.messages[-1]['content'] and question in engine.messages[-1]['content']
+    assert '94,75' not in str(engine.messages)
+    saved = [m.content for m in core.conversational_memory.recent_messages(12,conversation_id=session)]
+    assert question in saved and report not in str(saved)
+    assert any('94,75' in item for item in saved)
+
+
+def test_incomplete_answer_cannot_supply_a_stale_fact_on_a_new_question(core):
+    from allma_model.core.autobiographical_identity import POLICY_VERSION
+    session = core.start_conversation('u')
+    core.conversational_memory.store_message(session, 'Il baule è di Lucia.', {}, 'user', 'u')
+    core.conversational_memory.store_message(session, 'Forse il baule è di Riccardo e',
+        {'identity_policy':POLICY_VERSION,'is_valid':True,'generation':{'status':'truncated_answer'}},'assistant','u')
+    engine=core._llm=MemoryProbeEngine('Era di Lucia.')
+    core.process_message('u', session, 'Di chi era il baule?')
+    assert 'Riccardo' not in str(engine.messages)
+    assert 'Risposta precedente incompleta' not in str(engine.messages)
+    assert 'Lucia' in str(engine.messages)

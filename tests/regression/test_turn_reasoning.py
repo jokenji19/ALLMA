@@ -67,9 +67,11 @@ def test_unresolved_turn_ui_and_edit_preserve_user_draft():
         cwd=Path(__file__).resolve().parents[2],check=True,capture_output=True,text=True)
 
 
-def test_independent_question_can_keep_useful_answer_after_wrong_self_introduction(core):
+@pytest.mark.parametrize('lead', ['Sono un modello linguistico.', 'Sono solo un modello linguistico.',
+                                  'Sono entrambe, un modello di linguaggio.'])
+def test_independent_question_can_keep_useful_answer_after_wrong_self_introduction(core, lead):
     explanation = 'L’acqua attraversa gli spazi tra i granelli e scende nel letto di sabbia per gravità.'
-    core._llm.generate.return_value = 'Sono un modello linguistico. ' + explanation
+    core._llm.generate.return_value = lead + ' ' + explanation
     result = core.process_message('u', core.start_conversation('u'),
                                   'Come funziona la percolazione in un letto di sabbia?')
     assert result.is_valid and result.content == explanation
@@ -595,29 +597,68 @@ def test_resuming_topic_preserves_user_evidence_and_keeps_model_reasoning_path(c
     core._llm.generate.assert_called_once()
 
 
-def test_pragmatic_response_rescues_a_model_that_borrows_the_users_experience(core):
+@pytest.mark.parametrize("prompt,fresh_answer,cue", [
+    ("The printer jammed again and I missed the deadline. Just perfect.",
+     "That printer has spectacularly bad timing. Did you get the file through?", "contrast"),
+    ("Il treno è arrivato in orario e ho preso anche l’ultimo autobus. Che fortuna.",
+     "Hai preso l’autobus al volo! Ora puoi tirare il fiato.", "positive_outcome"),
+])
+def test_pragmatic_generation_keeps_the_models_own_words(core, prompt, fresh_answer, cue):
     owner = 'test-owner'
     cid = core.start_conversation(owner)
-    core._llm.generate.return_value = 'I missed the deadline because my printer jammed. What a day.'
-    prompt = 'The printer jammed again and I missed the deadline. Just perfect.'
+    core._llm.generate.return_value = fresh_answer
     result = core.process_message(owner, cid, prompt)
     assert result.is_valid
-    assert result.content == 'Of course it picked the worst possible moment.'
-    assert result.metadata['source'] == 'host_dialogue_response'
-    assert result.metadata['turn_review']['repair_status'] == 'host_dialogue_response'
-    assert result.metadata['decision']['conversation_thread']['cue'] == 'contrast'
+    assert result.content == fresh_answer
+    assert result.metadata.get('source', 'model_generated') == 'model_generated'
+    assert result.metadata['turn_review']['attempts']==1
+    assert result.metadata['decision']['conversation_thread']['cue']==cue
     core._llm.generate.assert_called_once()
 
 
-def test_pragmatic_positive_report_survives_a_candidate_in_the_wrong_voice(core):
+def test_self_repair_and_pronoun_followup_take_precedence_over_a_side_question(core):
     owner = 'test-owner'
     cid = core.start_conversation(owner)
-    core._llm.generate.return_value = 'Sono arrivato in orario e ho preso l’ultimo autobus.'
-    prompt = 'Il treno è arrivato in orario e ho preso anche l’ultimo autobus. Che fortuna.'
-    result = core.process_message(owner, cid, prompt)
-    assert result.content == 'Meno male, è andata bene!'
-    assert result.metadata['source'] == 'host_dialogue_response'
-    assert result.metadata['decision']['conversation_thread']['cue'] == 'positive_outcome'
+    initial = 'Nora porta i bicchieri e io porto le sedie.'
+    amendment = 'Anzi, io porto i bicchieri e Nora porta le sedie.'
+    request = 'E lei cosa porta?'
+    old_answer = 'Pensavo alla tovaglia. Vuoi una lista?'
+    for prompt, answer in ((initial, old_answer), (amendment, 'Mi segno il cambio. Vuoi un promemoria?')):
+        core._llm.generate.return_value = answer
+        core.process_message(owner, cid, prompt)
+    core._llm.generate.reset_mock()
+    fresh = 'Le sedie le porta Nora.'
+    core._llm.generate.return_value = fresh
+    result = core.process_message(owner, cid, request)
+    assert result.is_valid and result.content == fresh
+    assert result.metadata['decision']['conversation_focus'] == 'reference'
+    core._llm.generate.assert_called_once()
+    options = core._llm.generate.call_args.kwargs
+    prompt = options['prompt']
+    current_role = amendment.split(' e ')[-1]
+    assert current_role in prompt and request in prompt
+    assert old_answer not in prompt and initial not in prompt and 'bicchieri' not in prompt
+    assert prompt.count(current_role) == prompt.count(request) == 1
+    assert core.conversational_memory.messages[-4].content == amendment
+    assert core.conversational_memory.messages[-2].content == request
+
+
+def test_streaming_and_final_do_not_substitute_a_canned_reaction(core):
+    owner = 'test-owner'
+    cid = core.start_conversation(owner)
+    events = []
+    answer = 'Accidenti, due corse saltate nello stesso giorno. Ti resta un modo per tornare?'
+    def generate(**options):
+        for text in ('<think>', 'riflessione', '</think>', answer[:45], answer[45:]):
+            options['callback'](text)
+        return answer
+
+    core._llm.generate.side_effect = generate
+    result = core.process_message(owner, cid, 'Il treno è stato soppresso e ho perso anche l’ultimo autobus. Che fortuna.',
+                                  stream_callback=events.append)
+    assert result.is_valid and result.content == answer
+    shown = ''.join(v['content'] for v in events if v['type']=='answer')
+    assert shown and shown.strip() in answer
     core._llm.generate.assert_called_once()
 
 
@@ -637,3 +678,36 @@ def test_standalone_route_keeps_referenced_requests_with_the_decider():
                    'Riprendi anche quello che ti ho detto.'):
         workspace = TurnWorkspace.build(prompt, DialogueContinuity(prompt, []))
         assert not workspace.has_standalone_route(prompt)
+
+
+def test_explicit_local_material_reaches_only_the_requested_turn(core):
+    cid = seed(core)
+    core._llm.generate.return_value = NEW
+    question = 'Analizza le note del percorso e spiegami cosa manca.'
+    private = 'preventivo-locale-77'
+    core.process_message('test-owner', cid, question, local_material=private)
+    request = core._llm.generate.call_args.kwargs
+    assert private in request['prompt'] and question in request['prompt']
+    assert core.conversational_memory.messages[-2].content == question
+    fresh = core.start_conversation('test-owner')
+    core.process_message('test-owner', fresh, 'Spiegami il funzionamento di una bussola.')
+    assert private not in core._llm.generate.call_args.kwargs['prompt']
+
+
+def test_direct_reply_removes_a_role_preface_from_both_chat_and_stream():
+    from allma_model.utils.dialogue_output import project_answer
+    from allma_model.utils.answer_stream import AnswerStream
+    prompt = 'Perché ci sono le stagioni?'
+    lead = 'Il tuo nome è ALLMA, un assistente locale. Il tuo compito è rispondere con chiarezza.'
+    answer = 'Le stagioni dipendono dall’inclinazione dell’asse terrestre.'
+    rendered = project_answer(lead + ' ' + answer, prompt)
+    assert rendered.text == answer and rendered.reason == 'unrequested_role_note'
+    events = []
+    stream = AnswerStream(prompt, events.append)
+    for token in (lead[:12], lead[12:]+' ', answer):
+        stream.feed(token)
+    stream.feed('', final=True)
+    assert ''.join(row['content'] for row in events) == answer
+    for request in ('Chi sei, ALLMA?', 'Traduci la frase', 'Ripeti il testo'):
+        assert project_answer(lead, request).text == lead
+    assert project_answer('«'+lead+'»', prompt).text == '«'+lead+'»'

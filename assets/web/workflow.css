@@ -137,3 +137,22 @@ body.dark-mode { --work-accent: #a9d2bc; --work-soft: #34443b; --work-on-accent:
     #workflow-dialog[open], #workflow-approval[data-state="pronto"], .workflow-direct-status .workflow-radar i,
     .boot-loading .boot-visual, .boot-loading .boot-progress { animation: none !important; }
 }
+
+.work-link {
+    align-self: center;
+    max-width: 90%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: var(--work-soft);
+    color: var(--work-accent);
+    border: 0;
+    border-radius: 20px;
+    min-height: 36px;
+    padding: 6px 15px;
+    margin-bottom: 6px;
+    font: 600 .8rem/1.35 Inter, sans-serif;
+}
+.work-link[hidden] { display: none !important; }
+#workflow-tip { font-size: .82rem; line-height: 1.45; color: var(--text-secondary); }
+#workflow-change { background: var(--work-soft); color: var(--work-accent); padding: 14px; margin-block: 10px; border-radius: 14px; overflow-wrap: anywhere; }

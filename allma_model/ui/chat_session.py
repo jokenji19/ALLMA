@@ -8,6 +8,7 @@ class ChatTurn:
     request_id: int
     conversation_id: str
     cancelled: Event = field(default_factory=Event)
+    local_material: str | None = field(default=None, repr=False)
 
 
 class ChatSession:

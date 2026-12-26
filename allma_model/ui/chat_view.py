@@ -270,6 +270,8 @@ class ChatView(MDScreen):
                                     conversation = self.chat_session.new_conversation()
                                     if conversation is not None:
                                         self.conversation_id = conversation
+                                        if controller := vars(self.bridge).get('workflow_controller'):
+                                            controller.unlink()
                                         self.bridge.call_js_function('newChatReady', json.dumps(conversation))
                                 except Exception:
                                     self.bridge.call_js_function('newChatFailed')
@@ -459,6 +461,7 @@ class ChatView(MDScreen):
             # Initialize Bridge
             self.bridge = WebViewBridge(on_js_message, core=self.core,
                 startup_error=lambda message: self.intro.set_stage('Avvio non riuscito', message, 1, busy=False))
+            self.bridge.chat_session = self.chat_session
             self.bridge.enable_photo_sharing()
             self.is_initialized = True
             self.voice_mode_enabled = False # Track Voice Mode State
@@ -603,23 +606,36 @@ class ChatView(MDScreen):
                 
             # Call Core with Callback
             check_cancelled(turn.cancelled)
-            processed_response = self.core.process_message(
-                user_id="user_default",
-                conversation_id=turn.conversation_id,
-                message=user_text,
-                context={'delivery_mode': 'voice'} if getattr(turn, 'voice_delivery', self.voice_mode_enabled) else None,
-                cancel_event=turn.cancelled,
-                stream_callback=on_stream_data,
-                **({'photo': photo} if photo is not None else {}),
-                **({'photo_source': photo_source} if photo_source else {})
-            )
+            controller = vars(self.bridge).get('workflow_controller')
+            local_answer = controller.dialogue(turn, user_text) if controller and photo is None else None
+            material = getattr(turn, 'local_material', None)
+            if local_answer:
+                from allma_model.response_system.contextual_response import ProcessedResponse
+                check_cancelled(turn.cancelled)
+                processed_response = ProcessedResponse(content=local_answer, topics=['percorsi'],
+                    metadata={'source': 'workflow_local', 'generation': {'status': 'completed', 'llm_used': False}})
+                on_stream_data({'type': 'answer', 'content': local_answer})
+            else:
+                processed_response = self.core.process_message(
+                    user_id="user_default",
+                    conversation_id=turn.conversation_id,
+                    message=user_text,
+                    context={'delivery_mode': 'voice'} if getattr(turn, 'voice_delivery', self.voice_mode_enabled) else None,
+                    cancel_event=turn.cancelled,
+                    stream_callback=on_stream_data,
+                    **({'photo': photo} if photo is not None else {}),
+                    **({'local_material': material} if material else {}),
+                    **({'photo_source': photo_source} if photo_source else {})
+                )
             
             # End Stream
             check_cancelled(turn.cancelled)
             from allma_model.core.learning_insights import response_origin
             from allma_model.core.response_feedback import response_id
             origin = response_origin(processed_response.metadata, processed_response.is_valid)
-            if processed_response.is_valid and processed_response.content.strip() and origin.get('kind') != 'research_choices':
+            if local_answer:
+                origin = {'kind': 'workflow_local', 'label': 'Percorsi'}
+            elif processed_response.is_valid and processed_response.content.strip() and origin.get('kind') != 'research_choices':
                 origin['feedback_id'] = response_id(processed_response.metadata)
             terminal = self.bridge.end_stream(processed_response.content, turn.request_id,
                 origin=origin,
@@ -702,6 +718,8 @@ class ChatView(MDScreen):
                     self.bridge.finish_turn(turn.request_id, terminal)
                 if conversation is not None:
                     self.conversation_id = conversation
+                    if controller := vars(self.bridge).get('workflow_controller'):
+                        controller.unlink()
                     self.bridge.call_js_function('newChatReady', json.dumps(conversation))
             except Exception:
                 import logging

@@ -11,7 +11,22 @@ import re
 from .output_contract import requested_contract, requested_sentence_count, sentence_count
 from .conversation_opening import greeting_prefix
 
-VERSION = 6
+VERSION = 9
+
+# A model may render a memory record as a Markdown row or as a JSON object.
+# Stop at the label, before any value (including the first sentence) is shown.
+_MEMORY_FIELD = re.compile(
+    r"""(?im)^[ \t]*(?:\||\[?\{)[ \t]*["'*]*(data_dichiarazione|stato_emozionale)["'*]*[ \t]*:"""
+)
+
+
+def memory_record_offset(text, request):
+    for match in _MEMORY_FIELD.finditer(text):
+        if match[1].casefold() not in request.casefold():
+            return match.start()
+    return None
+
+
 _DRAFT_REQUEST = re.compile(
     r"\b(?:scrivi(?:mi)?|prepara(?:mi)?|componi|write|draft|écris|rédige|escribe|redacta|escreva)\b"
     r"[^.!?。！？؟;\n]{0,80}\b(?:messaggio|email|mail|sms|nota|avviso|message|note|mensaje|correo|mensagem)\b"
@@ -24,11 +39,36 @@ _DRAFT_DELIVERY = re.compile(
     r"(?m)^[ \t]*(?:\*{1,2})?(?:risposta(?: finale)?|messaggio|answer|draft|message|réponse|respuesta)"
     r"(?:\*{1,2})?[ \t]*:\*{0,2}[ \t]*", re.I)
 _CONVERSATIONAL_PLAN = re.compile(
-    r"(?m)^[ \t]*(?:\*{1,2})?(?:analysis|analisi|razonamiento|reasoning|analyse)"
+    r"(?m)^[ \t]*(?:\*{1,2})?(?:analysis|analisi|ragionamento|razonamiento|reasoning|analyse|raisonnement)"
     r"(?:\*{1,2})?[ \t]*:", re.I)
 _CONVERSATIONAL_DELIVERY = re.compile(
     r"(?m)^[ \t]*(?:\*{1,2})?(?:risposta(?: finale)?|answer|response|respuesta|réponse)"
     r"(?:\*{1,2})?[ \t]*:\*{0,2}[ \t]*", re.I)
+
+
+_PRIVATE_INSTRUCTION_NOTE = re.compile(
+    r"(?im)^[ \t]*(?:wait[,!]?\s+)?(?:i (?:need|have) to (?:follow|apply|obey) (?:the |my )?"
+    r"(?:system )?instructions?|devo (?:seguire|applicare) (?:le )?istruzioni)\s*:")
+
+
+def chat_scaffold_offset(text, request, continuity):
+    """Stop only a labelled planning section in an ordinary conversational turn."""
+    if not (getattr(continuity, 'chat_focus', '') or getattr(getattr(continuity, 'thread', None), 'cue', '')):
+        return None
+    if ('\n' not in text or ':' not in text or _REQUESTS_ANALYSIS.search(request)
+            or requested_contract(request) is not None or '```' in text or '~~~' in text):
+        return None
+    marker = _CONVERSATIONAL_PLAN.search(text)
+    if not marker and getattr(continuity, 'generation_frame', None):
+        marker = _PRIVATE_INSTRUCTION_NOTE.search(text)
+    if not marker:
+        return None
+    lead = text[:marker.start()].strip()
+    if not lead or lead == request.strip():
+        # A quoted request followed by a plan and a labelled answer
+        # is handled by the introductory projection below.
+        return None
+    return marker.start()
 
 
 def hold_conversational_opening(text, request):
@@ -96,9 +136,64 @@ def draft_commentary(text):
         r"the user (?:asks|wants)|you said that|l[’']utilisateur (?:demande|veut))\b", plain, re.I))
 
 
+# A second-person role reminder can escape from a small chat model as a
+# separate first paragraph. Exclude roleplay, translation and identity requests.
+_ROLE_NOTE = re.compile(
+    r'^\s*(?:(?:il tuo nome è|ti chiami|sei|your name is|you are) allma\b[^.!?\n]{0,135}[.!]|'
+    r'(?:(?:il tuo (?:compito|ruolo|obiettivo) è (?:di )?(?:rispondere|aiutare|fornire|assistere)|'
+    r'your (?:task|role|goal) is to (?:answer|help|provide|assist))\b[^.!?\n]{0,125}[.!]))(?=\s|$)', re.I)
+_ROLE_TOPIC = re.compile(
+    r'\b(?:allma|chatbot|assistente|assistant|identit[àa]|identity|nome|name|ruolo|role|modello|'
+    r'compito|personaggio|linguaggio|model|simula|recita|cita|quote|repeat|ripeti|imitate)\b', re.I)
+
+
+def frame_echo(text, continuity, *, partial=False):
+    """Match only this turn's framing. A normal sentence may share its first tokens."""
+    frame = getattr(continuity, 'generation_frame', None)
+    if not frame:
+        return 0
+    instruction, payload = frame
+    candidate = text.lstrip()
+    for head in (instruction.strip(), instruction.partition('. ')[2].strip()):
+        if len(head) < 20:
+            continue
+        if partial and head.startswith(candidate):
+            return len(text)
+        if candidate.startswith(head):
+            # Wait for the verified answer if the generator has copied its
+            # instructions. Never stream a fragment while the data is arriving.
+            if partial:
+                return len(text)
+            tail = candidate[len(head):].lstrip()
+            tail = tail.removeprefix('CONTEXT:').lstrip()
+            if tail.startswith(payload):
+                tail = tail[len(payload):].lstrip()
+            return len(text) - len(tail)
+    return 0
+
+
 def project_answer(text, request, continuity=None, *, opening=True, draft=False):
+    if (offset := memory_record_offset(text, request)) is not None:
+        digest = hashlib.sha256(text[offset:].encode()).hexdigest()
+        return Projection(text[:offset].rstrip(), (digest,), ('memory_record',))
+    if (opening and not draft and (view := getattr(continuity, 'viewpoint', None))
+            and not _REQUESTS_ANALYSIS.search(request) and requested_contract(request) is None):
+        text = view.orient(text)
+    frame = []
+    if opening and not draft and (end := frame_echo(text, continuity)):
+        frame.append(hashlib.sha256(text[:end].encode()).hexdigest())
+        text = text[end:]
+    role_prefix = []
+    while (opening and not draft and len(role_prefix) < 2 and (role := _ROLE_NOTE.match(text))
+            and not (_ROLE_TOPIC.search(request) or _REQUESTS_ANALYSIS.search(request))
+            and requested_contract(request) is None):
+        role_prefix.append(hashlib.sha256(role[0].strip().encode()).hexdigest())
+        text = text[role.end():].lstrip()
     conversational = []
     thread = getattr(continuity, 'thread', None)
+    if (offset := chat_scaffold_offset(text, request, continuity)) is not None:
+        conversational.append(hashlib.sha256(text[offset:].encode()).hexdigest())
+        text = text[:offset].rstrip()
     if thread and thread.cue and not _REQUESTS_ANALYSIS.search(request) and requested_contract(request) is None:
         projected, removed = _conversational_projection(text, request)
         if removed:
@@ -118,11 +213,20 @@ def project_answer(text, request, continuity=None, *, opening=True, draft=False)
     reasons = (('draft_planning',) if drafting else ()) + (
         ('unsolicited_greeting',) if len(greetings) > len(drafting) + len(conversational) else ())
     reasons += ('conversation_scaffold',) if conversational else ()
+    if frame:
+        greetings = frame + greetings
+        reasons = ('generation_frame',) + reasons
+    if role_prefix:
+        greetings = role_prefix + greetings
+        reasons = ('unrequested_role_note',) + reasons
     if not text or _REQUESTS_ANALYSIS.search(request) or requested_contract(request) == 'json':
         return Projection(text, tuple(greetings), reasons)
     scaffold = []
-    if continuity is not None and continuity.continuation:
+    if opening and not draft and '[risposta precedente incompleta' not in request.casefold():
         while match := _CONTINUATION_SCAFFOLD.match(text):
+            if (not match[0].lstrip().casefold().startswith('[risposta precedente incompleta')
+                    and not getattr(continuity, 'continuation', False)):
+                break
             scaffold.append(hashlib.sha256(match[0].strip().encode()).hexdigest())
             text = text[match.end():]
     if not text or sentence_count(text) is None:
