@@ -2454,3 +2454,188 @@ def test_incomplete_answer_cannot_supply_a_stale_fact_on_a_new_question(core):
     assert 'Riccardo' not in str(engine.messages)
     assert 'Risposta precedente incompleta' not in str(engine.messages)
     assert 'Lucia' in str(engine.messages)
+
+
+@pytest.mark.parametrize('msg', [
+    'Mio fratello ha la radio a tutto volume. Tra tre minuti ho un colloquio.',
+    'Sto usando il trapano, la mia vicina deve registrare una traccia fra cinque minuti.',
+    'Ho traslocato e ho trovato un riccio in salotto.',
+    'La spedizione è in ritardo di quattro giorni.',
+])
+def test_spontaneous_turn_stages_untrusted_preview_until_obtaining_the_reviewed_answer(core, msg):
+    from types import SimpleNamespace
+    class StreamingEngine(MemoryProbeEngine):
+        def prepare_chat(self, messages, budget, reasoning=True):
+            chat = super().prepare_chat(messages, budget, reasoning=reasoning)
+            return SimpleNamespace(prompt=chat.prompt, reasoning=reasoning, stops=chat.stops, history_removed=0)
+
+        def generate(self, **kw):
+            self.options = kw
+            kw['callback']('x</think>')
+            for part in self.answer.splitlines(keepends=True):
+                kw['callback'](part)
+                assert not [item for item in events if item['type']=='answer']
+            return self.answer
+
+    core.system_monitor.is_android = True
+    events = []
+    safe = 'Puoi chiedere una breve pausa prima del tuo colloquio.'
+    core._llm = StreamingEngine(safe+'\nHo sempre amato le orchidee.')
+    cid = core.start_conversation('u')
+    from unittest.mock import patch
+    with patch('allma_model.utils.dialogue_reasoning.repair_admission', return_value='power_limit'):
+        result = core.process_message('u',cid,msg,stream_callback=events.append)
+    assert result.content == safe and result.is_valid
+    assert result.metadata['recovery']['reason']=='reviewed_chat_excerpt'
+    assert ''.join(item['content'] for item in events if item['type']=='answer')==safe
+    assert core._llm.options['answer_sentence_limit']==1
+    assert core._llm.options['thought_budget']>=64
+    assert core._llm.options['max_tokens']>core._llm.options['thought_budget']
+
+
+def test_invalid_personal_claim_stays_blocked_when_no_safe_fragment_exists(core):
+    core._llm = MemoryProbeEngine("Ho sempre amato quel posto.")
+    cid = core.start_conversation('u')
+    events = []
+    from unittest.mock import patch
+    with patch('allma_model.utils.dialogue_reasoning.repair_admission', return_value='power_limit'):
+        result = core.process_message('u',cid,'Ho traslocato a dicembre.',stream_callback=events.append)
+    assert not result.is_valid and not result.content
+    assert not any(e['type']=='answer' for e in events)
+    assert result.metadata['generation']['status']=='unsupported_personal_claim'
+
+
+
+def test_an_emotional_followup_keeps_the_earlier_obstacle_and_user_ownership(core):
+    """The emotion signal may coexist with a two-turn cue, including a hot phone."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    class Chat(MemoryProbeEngine):
+        def prepare_chat(self, messages, budget, reasoning=True):
+            chat = super().prepare_chat(messages, budget, reasoning=reasoning)
+            return SimpleNamespace(prompt=chat.prompt, reasoning=reasoning, stops=chat.stops, history_removed=0)
+
+        def generate(self, **kw):
+            self.options = kw
+            return self.answer
+
+    core._llm = Chat("Avrai difficoltà a concentrarti con il rumore che senti.")
+    cid = core.start_conversation('u')
+    obstacle = 'Il compressore del vicino fa troppo rumore e fra quattro minuti devo parlare con una cliente.'
+    aside = 'Brillante, così sentirà bene anche il motore.'
+    core.process_message('u',cid,obstacle)
+    core._llm.answer='La tua cliente rischia davvero di sentire il motore durante la telefonata.'
+    with patch('allma_model.emotional_system.emotion_analysis.support_instruction',
+               return_value='Supporto: usa il tu e rispetta le attribuzioni.') as check:
+        reply = core.process_message('u',cid,aside)
+    assert check.called
+    framing = core._llm.messages
+    assert reply.metadata['generation']['delivery_reason'] == 'conversation_turn_review'
+    assert framing[0]['content'].count("Supporto:")==1
+    assert 'compressore' in framing[-1]['content'] and aside in framing[-1]['content']
+    assert core._llm.options.get('answer_sentence_limit') == 1
+    assert core._llm.options['thought_budget'] >= 64
+    core._llm.answer='La prima cosa è decidere chi deve intervenire. Il secondo passo è verificare il volume.'
+    core.process_message('u',cid, 'Spiegami in almeno due passaggi come abbassare il volume, con esempi.')
+    assert not core._llm.options.get('answer_sentence_limit')
+
+
+@pytest.mark.parametrize('bad', [
+    'Ho perso anch’io il tuo treno per Padova.',
+    'Ho sempre amato le borse. Ma per te è andata diversamente.',
+    'Io sono una persona che ha bisogno di dormire.',
+])
+def test_speaker_conflicts_still_block_the_entire_unsafe_response(core,bad):
+    from unittest.mock import patch
+    core._llm = MemoryProbeEngine(bad)
+    events = []
+    with patch('allma_model.utils.dialogue_reasoning.repair_admission', return_value='power_limit'):
+        result = core.process_message('h',core.start_conversation('h'),
+            'Ho perso il treno per Padova.',stream_callback=events.append)
+    assert not result.is_valid and not result.content
+    assert not [item for item in events if item["type"]=="answer"]
+
+
+def test_sender_draft_is_in_the_speakers_own_voice(core):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine("Ciao Andrea, preferisco venerdì.")
+    question = "Scrivi ad Andrea un messaggio in prima persona per dirgli che preferisco venerdì."
+    answer = core.process_message('u', session, question)
+    assert answer.is_valid and answer.content == core._llm.answer
+    assert question in core._llm.messages[-1]['content']
+    assert "preferisco venerdì" not in core._llm.messages[0]['content']
+
+
+def test_thermal_procedure_keeps_thinking_and_covers_all_requested_steps(core):
+    class Engine(MemoryProbeEngine):
+        def generate(self, **kwargs):
+            self.options = kwargs
+            return super().generate(**kwargs)
+
+    session = core.start_conversation("u")
+    core.temperature_monitor.get_temperatures = Mock(return_value={"cpu": 71, "battery": 42})
+    core._llm = Engine("1. Apri la scatola.\n2. Scegli i materiali.\n3. Prepara il piano.\n4. Fissa i pezzi.")
+    core._llm.binding.reasoning = True
+    msg = "Spiegami in almeno quattro passaggi come restaurare uno sgabello, indicando attrezzi ed errori."
+    result = core.process_message("u", session, msg)
+    assert result.is_valid
+    assert msg in core._llm.messages[-1]["content"]
+    assert "riga" in str(core._llm.messages)
+    assert "numero progressivo" in core._llm.messages[-1]["content"]
+    assert core._llm.options["thought_budget"] >= 128
+    assert core._llm.options["max_tokens"] <= 384
+    assert not core._llm.options.get("answer_sentence_limit")
+    assert result.content == core._llm.answer
+
+
+def test_role_evidence_survives_generation_and_correction(core):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine('Giovanni')
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    for prompt, expected in [
+        ('Ho prestato il casco a Elena.', 'Elena'),
+        ('Diego lo ha restituito a Mirko.', 'Mirko'),
+        ('Chi ha ricevuto il casco alla fine?', 'Mirko'),
+        ('Anzi, Diego lo ha restituito a Carla.', 'Carla'),
+        ('Chi ha ricevuto il casco alla fine?', 'Carla'),
+        ('E chi lo ha restituito?', 'Diego'),
+        ('A chi ho prestato il casco?', 'Elena'),
+    ]:
+        count = core._llm.generate.call_count
+        result = core.process_message('u', session, prompt)
+        assert result.is_valid and expected in result.content and 'Giovanni' not in result.content, (prompt, result.content)
+        assert result.metadata['turn_review']['role_span'] == 'projected'
+        assert core._llm.generate.call_count == count + 1
+        assert core._llm.generate.call_args.kwargs['thought_budget'] >= 64
+
+
+def test_fresh_emotional_event_does_not_inherit_the_last_assignment(core, monkeypatch):
+    from allma_model.emotional_system import emotion_analysis
+    monkeypatch.setattr(emotion_analysis,'support_instruction',lambda state: 'Riconosci le emozioni.')
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine('Bene!')
+    core.conversational_memory.store_message(session, 'Ho prestato il cavo a Irene.', {}, role='user', user_id='u')
+    result = core.process_message('u', session, 'Ottimo, sono arrivato in orario.')
+    assert result.is_valid
+    assert 'Irene' not in str(core._llm.messages)
+    assert 'in orario' in str(core._llm.messages)
+
+
+def test_situation_is_checked_independently_of_the_generator(core):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine('Aldebaran')
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    for statement in ('Ada ha sistemato il baule in soffitta.', 'Ivo ha spostato il baule sul terrazzo.',
+                      'Anzi, Ivo ha spostato il baule nello studio.'):
+        core.conversational_memory.store_message(session, statement, {}, role='user', user_id='u')
+    for question, wanted in [('Chi ha sistemato il baule?', 'Ada'),
+                             ('Dove era il baule prima?', 'in soffitta'),
+                             ('Dove si trova il baule?', 'nello studio')]:
+        count = core._llm.generate.call_count
+        result = core.process_message('u', session, question)
+        assert result.is_valid and wanted in result.content, (question, result.content)
+        assert core._llm.generate.call_count == count + 1
+        assert core._llm.generate.call_args.kwargs['thought_budget'] >= 64

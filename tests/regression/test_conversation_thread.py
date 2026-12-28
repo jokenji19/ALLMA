@@ -512,3 +512,43 @@ def test_an_unrelated_personal_note_does_not_infer_a_division_of_work():
     thread = ConversationThread.read(followup, [row(turn)])
     _, context = focus_prompt(thread, 'reference', followup, [row(turn)], (), language='it')
     assert turn in context and 'Chi fa cosa?' not in context and 'seconda persona' not in context
+
+
+@pytest.mark.parametrize('request_text, note, reply', [
+    ('The app crashed and I missed the call. Wonderful.',
+     'The prompt asks me to respond with empathy, taking the praise as sarcasm, in one sentence.',
+     'What terrible timing!'),
+    ('La stampante si è rotta durante la stampa. Fantastico.',
+     'Il prompt mi chiede di rispondere con empatia.', 'Che seccatura!'),
+])
+def test_reported_chat_directives_are_not_delivered_as_replies(request_text, note, reply):
+    from allma_model.utils.dialogue_output import project_answer
+    context = DialogueContinuity(request_text, [])
+    assert all(context.hold_prefix(note[:i]) for i in range(1, len(note) + 1))
+    assert project_answer(note, request_text, context).text == ''
+    assert project_answer(note + '\nResponse: ' + reply, request_text, context).text == reply
+    assert project_answer(note, 'Translate this prompt.', context).text == note
+    assert project_answer(reply, request_text, context).text == reply
+
+
+def test_additive_irony_keeps_each_fact_with_its_own_speaker_and_time():
+    first = 'Il treno è stato soppresso e ho perso anche l’ultimo autobus.'
+    latest = 'Già, mi mancava solo la pioggia.'
+    wrong = 'Anche l’autobus è stato cancellato.'
+    recent = [row(first), row(wrong, 'assistant')]
+    c = DialogueContinuity(latest, recent)
+    system, data = focus_prompt(c.thread, c.chat_focus, latest, recent, ())
+    assert first in data and latest in data and wrong not in data
+    assert data.index(first) < data.index(latest)
+    assert 'ultimo contrattempo' in system
+
+
+@pytest.mark.parametrize('message, actor, goal', [
+    ('I have a meeting in five minutes. My brother is playing loud music.', 'your brother', 'quiet'),
+    ('Fra due minuti devo registrare. Mia sorella usa il trapano.', 'tua sorella', 'silenzio'),
+])
+def test_practical_request_keeps_the_other_actor_and_the_desired_outcome(message, actor, goal):
+    ctx = DialogueContinuity(message, [])
+    guide, data = focus_prompt(ctx.thread, ctx.chat_focus, message, [], ())
+    assert actor in data and actor not in guide
+    assert goal in guide and message in data

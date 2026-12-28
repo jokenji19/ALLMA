@@ -1,0 +1,29 @@
+{
+  "sottopasso": [
+    "Ho affidato il gettone a Lidia.",
+    "Lidia ha consegnato il gettone a Noel.",
+    "Chi ha ricevuto il gettone per ultimo?",
+    "E a chi l’avevo affidato io?"
+  ],
+  "strumenti": [
+    "Ayla left the tuning fork in the case.",
+    "Owen moved it to the shelf.",
+    "Where was the tuning fork before?",
+    "Who moved the tuning fork?"
+  ],
+  "compositore": [
+    "Rina ha coperto il pianoforte per proteggerlo dalla polvere.",
+    "Possiamo dire con certezza che sotto il telo non ci sia polvere?"
+  ],
+  "viaggio": [
+    "Nico mi ha chiesto se a quell’ora troverò ancora un passaggio.",
+    "Secondo te cosa voleva dirmi davvero?"
+  ],
+  "spiaggia": [
+    "Mi sono fatto due ore di strada per vedere l’alba e ho trovato nebbia fitta. Ne è valsa proprio la pena."
+  ],
+  "microfono": [
+    "Devo incidere un annuncio, ma mi manca il microfono esterno.",
+    "Che cosa mi manca?"
+  ]
+}

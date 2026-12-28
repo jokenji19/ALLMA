@@ -47,7 +47,7 @@ _SECOND = dict(
         "perdo/perdi sento/senti vedo/vedi apro/apri rispondo/rispondi"
     ).split()
 )
-_SUBJECT = re.compile(r"\b(?:io|" + "|".join(_SECOND) + r")\b", re.I)
+_SUBJECT = re.compile(r"\b(?:io|mi (?:piace|piacciono)|" + "|".join(_SECOND) + r")\b", re.I)
 _AMBIGUOUS = re.compile(r'[«»“”"\x60?]|\b(?:se|forse|lui|lei|noi|loro|if|maybe|she|he|we|they)\b', re.I)
 _INFLECT = {
     **_SECOND,
@@ -118,12 +118,12 @@ _ACTIVITY = re.compile(
     r"(?:(?:mio|mia|miei|mie|tuo|tua) )?(?:vicin[oaie]|fratello|sorella|coinquilin\w+|collega|"
     r"neighbor|neighbour|roommate|brother|sister))|[A-ZÀ-Þ][a-zà-ÿ]{1,})\s+)?"
     r"(?P<verb>(?i:sto usando|sta usando|stanno usando|uso|usa|usano|sta guardando|stanno facendo|"
-    r"devo|deve|devi|registro|registra|faccio|fa|ho|ha|tiene|tengono|am using|is using|"
-    r"need to|needs to|have to|has to|will|must|is playing))\s+(?P<body>[^.?!;]{2,130})$"
+    r"devo|deve|devi|registro|registra|faccio|fa|ho|ha|tiene|tengono|am using|is using|am playing|"
+    r"need to|needs to|have to|has to|have|has|will|must|is playing))\s+(?P<body>[^.?!;]{2,130})$"
 )
-_SOUND = re.compile(r"\b(?:rumore|trapano|volume|musica|baccano|noise|drill\w*|music|loud)\b", re.I)
+_SOUND = re.compile(r"\b(?:rumore|trapano|volume|musica|baccano|tv|televisione|radio|noise|drill\w*|music|loud)\b", re.I)
 _SOUND_OWNER = re.compile(
-    r"^(?:il |la )?(?P<item>trapano|musica|volume|rumore|baccano) "
+    r"^(?:il |la )?(?P<item>trapano|musica|volume|rumore|baccano|tv|televisione|radio) "
     r"(?:del|della|dei|delle|di) (?P<actor>(?:mi[oa] |tu[oa] )?(?:vicin[oaie]|fratello|sorella|"
     r"coinquilin\w+)|[A-ZÀ-Þ][a-zà-ÿ]+)\b",
     re.I,
@@ -131,14 +131,21 @@ _SOUND_OWNER = re.compile(
 _NOISE_LOOKUP = re.compile(
     r"^(?:(?:e|ma|and|so) )?(?:chi (?:sta facendo rumore|(?:sta usando|usa) (?:il |la )?\w+|"
     r"(?:deve |dovrà )?(?:registrare|registra|registrerà)(?: [\w’' ]+)?)|"
-    r"who (?:is making (?:the )?noise|is using the \w+|needs to record))\s*\?$",
+    r"who (?:needs (?:quiet|silence)(?: here)?|is making (?:the )?noise|is using the \w+|needs to record))\s*\?$",
     re.I,
 )
 
 
+def direct_report(report):
+    """Role cues and follow-up lookups must share the same evidence boundary."""
+    return len(report) <= 540 and not (
+        _GUARDED_PERSON.search(report) or _DIRECTIVE.search(report) or _REPORTING.search(report)
+    )
+
+
 def events_in(report):
     """Only plain affirmative reports. Quotes have a separate deictic centre."""
-    if len(report) > 540 or _GUARDED_PERSON.search(report) or _DIRECTIVE.search(report):
+    if not direct_report(report):
         return ()
     events = []
     for part in _PARTS.split(report):
@@ -152,7 +159,9 @@ def events_in(report):
             # The possessive marks a source, not a claim of actual use.
             events.append(Event(actor, "", clause))
             continue
-        match = _ACTIVITY.fullmatch(clause)
+        # Parse the contraction without changing the evidence used for role checks.
+        expanded = re.sub(r"^I[’']m ", "I am ", clause)
+        match = _ACTIVITY.fullmatch(expanded)
         if not match:
             continue
         actor, verb = match["actor"], match["verb"].lower()
@@ -179,6 +188,7 @@ def events_in(report):
         if actor != "sender" and verb in _SECOND:
             continue
         if actor != "sender":
+            actor = re.sub(r"^my ", "your ", actor, flags=re.I)
             actor = re.sub(r"\bmi(o|a|ei|e)\b", lambda m: "tu" + m[1], actor, flags=re.I)
         events.append(Event(actor, verb + " " + match["body"], clause))
     return tuple(events)
@@ -188,6 +198,15 @@ def _event_lookup(events, question):
     if not events or not _NOISE_LOOKUP.fullmatch(question.strip()):
         return ()
     wanted = _terms(question)
+    if re.search(r"\bneeds (?:quiet|silence)\b", question, re.I):
+        # Only infer the beneficiary when one other party has an attested
+        # quiet-dependent activity. A third party alone is not evidence.
+        emitters = [e for e in events if _SOUND.search(e.original)]
+        needs = [e for e in events if re.search(
+            r"\b(?:record|recording|study|meeting|interview|concentrate)\b", e.predicate, re.I)]
+        if len(emitters) == len(needs) == 1 and needs[0].actor != emitters[0].actor:
+            return tuple(needs)
+        return ()
     if re.search(r"\bregistr\w+\b", question, re.I):
         hits = [e for e in events if re.search(r"\bregistr\w+\b", e.predicate, re.I)]
     elif _SOUND.search(question):
@@ -198,7 +217,7 @@ def _event_lookup(events, question):
         return ()
     selected = hits[0]
     if re.search(r"\b(?:rumore|noise)\b", question, re.I):
-        if not re.search(r"\b(?:trapano|drill\w*|rumore|noise)\b", selected.original, re.I):
+        if not re.search(r"\b(?:trapano|drill\w*|rumore|noise|loud music|musica (?:alta|a tutto volume|a palla))\b", selected.original, re.I):
             return ()
     elif not (_terms(selected.predicate) & wanted or re.search(r"\bregistr\w+\b", question, re.I)):
         return ()
@@ -350,7 +369,10 @@ def attributed_evidence(owner, clause, english):
 
 _ANSWER_CLAUSE = re.compile(
     r"(?:^|(?<=[.!?:;,])\s+|\s+(?:e|ma|mentre|invece|and|but|while|et|y)\s+)"
-    r"(?P<phrase>[^.?!:\n;,]{1,260}?)(?=[.,!;:]|$|\s+(?:e|ma|mentre|invece|and|but|while|et|y)\s+)",
+    # Clause boundaries must agree with the source splitter: decimals,
+    # grouped figures and clock times belong to the attested predicate.
+    r"(?P<phrase>(?:[^.?!:\n;,]|(?<=\d)[.,:](?=\d)){1,260}?)"
+    r"(?!(?<=\d)[.,:](?=\d))(?=[.,!;:]|$|\s+(?:e|ma|mentre|invece|and|but|while|et|y)\s+)",
     re.I,
 )
 
@@ -388,6 +410,110 @@ def addressed(clause, english=False):
     return re.sub(r"\b[^\W\d_]+\b", inflect, clause)
 
 
+# Strict subject + auxiliary + participle match. The rest of the clause
+# is retained from the report so a date, cause or actor cannot migrate.
+_PASSIVE_EVENT = re.compile(
+    r"(?<![\w’'])(?P<subject>(?:(?:il|la|lo|i|gli|le|the) |l[’'])[a-zà-ÿ]+) "
+    r"(?P<neg>non )?(?P<verb>è stat[oa]|sono stat[ie]|was|were) "
+    r"(?P<not>not )?(?P<event>[a-zà-ÿ]+(?:t[oaie]|s[oaie]|ed|en))\b", re.I)
+_UNCERTAIN_EVENT = re.compile(
+    r'[«»“”"\x60?]|\b(?:se|forse|supponiamo|potrebbe|sarebbe|pensavo|'
+    r'dice|detto|stando a|prima|dopo|invece|ieri|oggi|domani|ma|tranne|'
+    r'if|perhaps|maybe|suppose|think|heard|said|yesterday|today|tomorrow|but|except)\b', re.I)
+
+
+_SELF_ACCOUNT = re.compile(
+    r"(?P<en>I (?:[a-z]{2,}ed|lost|broke|won|got|took|made|bought|found|forgot) "
+    r"(?:the|my|a|an) [a-z]+(?: [a-z]+){0,3})|"
+    r"(?P<it>ho [a-zà-ÿ]+(?:to|so|ro) (?:il|la|lo|i|gli|le|un|una) "
+    r"[a-zà-ÿ]+(?: [a-zà-ÿ]+){0,3})", re.I)
+_ACCOUNT_LEAD = re.compile(
+    r"(?:(?:it (?:looks|sounds|seems) like|so|a quanto pare|quindi|da quel che capisco),? )?", re.I)
+_ACCOUNT_JOIN = re.compile(r"\s+(?:and|e)\s+(?=I |ho )", re.I)
+
+
+def reorient_account(report, answer):
+    """Re-anchor an exact first-person echo without rewriting the surrounding reaction."""
+    if (not answer or len(answer) > 800 or not direct_report(report)
+            or _UNCERTAIN_EVENT.search(report) or '?' in answer):
+        return ''
+    starts = [_ACCOUNT_LEAD.match(answer).end()]
+    # A reaction can introduce the speaker's action in a coordinated clause.
+    # Only cross an unquoted, affirmative lead with no change of narrator.
+    for join in _ACCOUNT_JOIN.finditer(answer):
+        lead = answer[:join.start()]
+        if direct_report(lead) and not re.search(
+            r"[':;]|\b(?:said|says|wrote|told|asked|detto|disse|scrisse|riporta)\b", lead, re.I
+        ):
+            starts.append(join.end())
+    for raw in _PARTS.split(report):
+        part = raw.strip(' .!,')
+        source = _SELF_ACCOUNT.fullmatch(part)
+        if not source:
+            continue
+        positions = [pos for pos in starts if answer[pos:pos + len(part)].casefold() == part.casefold()]
+        if len(positions) != 1:
+            continue
+        start = positions[0]
+        end = start + len(part)
+        # A sentence about another object or a quotation is not the same event.
+        if not re.match(r"^(?:$|[.!;,]| (?:even though|although|anche se)\b)", answer[end:], re.I):
+            continue
+        if re.search(r"\b(?:you|your|me|him|her|them|tu|ti|suo|sua|mai|not|never|non)\b", part, re.I):
+            continue
+        target = addressed(answer[start:end], bool(source['en']))
+        target = (target[0].lower() if start else target[0].upper()) + target[1:]
+        return answer[:start] + target + answer[end:]
+    return ''
+
+
+def event_conflict(report, answer):
+    """Return only an attested event on a direct reversal of polarity."""
+    if not report or len(report) > 540 or len(answer) > 800 or _UNCERTAIN_EVENT.search(report):
+        return ''
+    source = _PASSIVE_EVENT.match(report)
+    if not source or _PASSIVE_EVENT.search(report, source.end()):
+        return ''
+    if report[source.end():].strip() and not re.match(r"^(?:[.!]| (?:e|and) )", report[source.end():]):
+        return ''
+    def key(match):
+        return tuple(match[k].casefold().replace("’","'") for k in ('subject','verb','event'))
+    def negative(match):
+        return bool(match['neg'] or match['not'])
+    for claim in _PASSIVE_EVENT.finditer(answer):
+        if key(source) != key(claim) or negative(source) == negative(claim):
+            continue
+        lead = re.split(r"[.!?;]", answer[:claim.start()])[-1]
+        # A contrast connector may join an apology and a new assertion.
+        if _UNCERTAIN_EVENT.search(re.sub(r"\b(?:ma|but)\b", " ", lead, flags=re.I)):
+            continue
+        if re.search(r"\b(?:non|not|never|nessuno|nobody)\b", lead, re.I):
+            continue
+        if answer[claim.end():].lstrip().startswith('?'):
+            continue
+        return source[0] + '.'
+    return ''
+
+
+@dataclass(frozen=True)
+class BoundSpan:
+    """A closed reference or an attested clause in listener coordinates.
+
+    A name elsewhere in the draft does not attest the requested role. Keep
+    faithful simple realizations and project only the evidence on mismatch.
+    """
+    value: str
+    lookup: bool
+
+    def verify(self, text):
+        plain = text.strip().rstrip(".!").strip()
+        if self.lookup:
+            plain = re.sub(r"^(?:[Èè] |[Ii]t(?: is|[’']s) )", "", plain)
+        if plain.strip("*") == self.value and plain.count("*") in (0, 4):
+            return text
+        return self.value
+
+
 @dataclass(frozen=True)
 class Viewpoint:
     facts: tuple = ()
@@ -401,6 +527,7 @@ class Viewpoint:
     arrangements: tuple = ()
     events: tuple = ()
     english: bool = False
+    bound_span: BoundSpan | None = None
 
     def supports_opening(self, text):
         """A verbatim, completed commitment is safe before any second sentence.
@@ -437,6 +564,10 @@ class Viewpoint:
             def align(match):
                 phrase = match["phrase"]
                 prefix = match[0][: match.start("phrase") - match.start()]
+                # A shared object or verb does not attest a different
+                # quantity. Numeric reports use the exact-clause check below.
+                if re.search(r"\d", phrase):
+                    return match[0]
                 actor = _match_owner(self.bindings, phrase, self.english)
                 return prefix + _realign(phrase, actor, self.english) if actor else match[0]
 
@@ -470,12 +601,13 @@ class Viewpoint:
                 clauses.add(assertion.strip(" .!…").casefold())
         if not clauses:
             return answer
+        clauses = {part.replace("’", "'") for part in clauses}
 
         def switch(m):
             fragment = m["phrase"]
             # Keep introductions and punctuation. Restrict changes to exact
             # attested clauses, even when the response has two subjects.
-            if fragment.strip().casefold() not in clauses:
+            if fragment.strip().casefold().replace("’", "'") not in clauses:
                 if english or (recast := _attested_recast(fragment, self.source)) == fragment:
                     return m[0]
                 return m[0][: m.start("phrase") - m.start()] + recast
@@ -640,7 +772,7 @@ def role_swap(text):
 
 
 _CONTRAST_OWNER = re.compile(
-    r"(?P<object>(?:[Ii]l|[Ll]a|[Ll]o|[Ii]|[Ll]e|[Gg]li) [a-zà-ÿ]+) non "
+    r"(?P<object>(?:(?:[Ii]l|[Ll]a|[Ll]o|[Ii]|[Ll]e|[Gg]li) |[Ll][’'])[a-zà-ÿ]+) non "
     r"(?P<clitic>lo|la|li|le) (?P<first>[a-zà-ÿ]+) io,\s*(?P=clitic) "
     r"(?P<third>[a-zà-ÿ]+) (?P<name>[A-ZÀ-Þ][a-zà-ÿ]+)[.!]?"
 )
@@ -652,6 +784,8 @@ def _contrast_assignment(statement):
     if not match or _VERBS.get(match["first"]) != match["third"]:
         return []
     name = match["name"]
+    if name.casefold() in {"lui", "lei", "loro", "nessuno", "qualcuno"}:
+        return []
     return [(name, f"{name} {match['third']} {match['object'].lower()}")]
 
 
@@ -803,7 +937,7 @@ _FUTURE_FORMS = {
 }
 _GUARDED_PERSON = re.compile(
     r"\b(?:non|se|nessuno|forse|vorrei|potrei|mai|cit[oa]|penso|dico|spero|credo|"
-    r"ipotizzo|never|not|if|maybe|think|wish|offer|suggest|help|could|sembra)\b|"
+    r"ipotizzo|anch[’']io|anche io|pure io|anche a me|me too|i too|i also|never|not|if|maybe|think|wish|offer|suggest|help|could|sembra)\b|"
     r'[«»“”"\x60?]',
     re.I,
 )
@@ -962,6 +1096,18 @@ def _assignment_facts(view, request, english):
             return ()
         return tuple(tuple(note.values()) for note in notes)
     records = assignments(view.facts, request)
+    if records and not english:
+        # A shared verb cannot move a commitment to a different object.
+        direct = re.fullmatch(r"(?:e )?chi (\w+) (?:(?:il|lo|la|gli|le|i|un|una) |l[’'])([a-zà-ÿ]+)\?", request, re.I)
+        if direct:
+            verb, item = direct[1].casefold(), direct[2].casefold()
+            lemma = _VERB_FORMS.get(verb)
+            if lemma and not any(
+                item in re.findall(r"\w+", clause.casefold())
+                and any(_VERB_FORMS.get(w) == lemma for w in clause.casefold().split())
+                for _, clause in records
+            ):
+                return ()
     if not records:
         return ()
     if len(records) == 1:
@@ -1069,6 +1215,11 @@ def _check_assignment(draft, fact):
             verb = predicate[verb_index]
             if (
                 len(text.split()) <= 18
+                and not re.search(r"[.!;]\s+\w|\b(?:ma|invece|but|instead|oppure|anche|also)\b", text, re.I)
+                and re.findall(r"\d+(?:[.,]\d+)?", text) == re.findall(r"\d+(?:[.,]\d+)?", action)
+                and not any(name.casefold() not in {owner.casefold(), "il", "la", "lo", "gli", "le", "the", "è"}
+                            and name.casefold() not in action.casefold().split()
+                            for name in re.findall(r"\b[A-ZÀ-Þ][a-zà-ÿ]+\b", text))
                 and re.search(r"\b" + re.escape(verb) + r"\b", text, re.I)
                 and _terms(action.split(" ", 1)[1]) <= _terms(text)
             ):
@@ -1225,6 +1376,9 @@ def grounded_view(facts, request, english, *, lookup=False, reports=(), confirm=
     if lookup and not allocation and (selected := _event_lookup(events, request)):
         allocation = selected[0].in_reply(english)
     arrangement = ()
+    if confirm and not english and not scope.quoted and not scope.candidates and (assignment := _contrast_assignment(request)):
+        owner, clause = assignment[0]
+        allocation = (owner, clause[len(owner)+1:])
     if confirm and not (_DIRECTIVE.search(request) or _QUESTION_MARK.search(request)):
         if scope.quoted and (scope.listener or scope.recipient):
             arrangement = _binding_pair(

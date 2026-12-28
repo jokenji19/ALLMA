@@ -1,0 +1,72 @@
+{
+  "laboratorio": [
+    "Nadia ha riposto il prisma nel cassetto.",
+    "Elio ha spostato il prisma nella teca.",
+    "Dove si trova il prisma adesso?",
+    "Chi ha spostato il prisma?",
+    "Dove era il prisma prima?",
+    "Anzi, Elio ha spostato il prisma nello zaino.",
+    "Dove si trova il prisma ora?",
+    "Chi ha riposto il prisma?"
+  ],
+  "ferry": [
+    "Juno placed the beacon in the locker.",
+    "Ravi moved the beacon to the cabin.",
+    "Where is the beacon now?",
+    "Who moved the beacon?",
+    "Where was the beacon before?",
+    "Actually, Ravi moved the beacon to the deck.",
+    "Where is the beacon now?"
+  ],
+  "restauro": [
+    "Marta ha sigillato la cornice per proteggerla dalla polvere.",
+    "Chi ha sigillato la cornice?",
+    "Perché Marta ha sigillato la cornice?",
+    "La cornice è sicuramente protetta?"
+  ],
+  "outage": [
+    "Cora paused the broadcast because the mixer overheated.",
+    "Why did Cora pause the broadcast?",
+    "Who paused the broadcast?"
+  ],
+  "indizio": [
+    "Forse Dario ha portato il proiettore in officina.",
+    "È sicuro che Dario abbia portato il proiettore in officina?",
+    "Dove si trova il proiettore?",
+    "Confermo, Dario ha portato il proiettore in officina.",
+    "Dove si trova il proiettore?"
+  ],
+  "intenzione": [
+    "Sofia vuole portare il costume in sartoria.",
+    "Chi vuole portare il costume in sartoria?",
+    "Il costume è già in sartoria?"
+  ],
+  "distinti": [
+    "Clara ha lasciato il binocolo sul molo.",
+    "Clara ha lasciato il taccuino sulla barca.",
+    "Dove si trova il binocolo?",
+    "Dove si trova il taccuino?",
+    "Chi ha lasciato il binocolo sul molo?"
+  ],
+  "negato": [
+    "Vera ha sistemato il mantello nella valigia.",
+    "Bruno non ha spostato il mantello sul letto.",
+    "Dove si trova il mantello?",
+    "Chi ha sistemato il mantello?"
+  ],
+  "comunita": [
+    "Ho consegnato il campione a Ilaria.",
+    "Ilaria ha passato il campione a Jacopo.",
+    "Chi ha ricevuto il campione per ultimo?",
+    "A chi ho consegnato il campione?",
+    "Chi ha passato il campione a Jacopo?"
+  ],
+  "ipotesi": [
+    "Se nevica, Iris porta il telescopio in cantina.",
+    "Dove si trova il telescopio adesso?"
+  ],
+  "implicito": [
+    "Tra cinque minuti devo incidere una ninna nanna. Il mio vicino sta usando il trapano.",
+    "Chi sta facendo rumore?"
+  ]
+}

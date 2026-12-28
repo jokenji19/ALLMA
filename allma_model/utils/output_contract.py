@@ -12,7 +12,9 @@ _SENTENCE_BOUNDARY = re.compile(rf'[{_SENTENCE_MARKS}]+\ufe0f?')
 _INLINE_TECHNICAL = re.compile(r'`[^`\n]*(?:`|(?=\n|$))|https?://[^\s<>«»“”"「」『』`]+', re.I)
 _CLOSE_QUOTE = re.compile(r'["»”」』]+')
 _AFTER_PAUSE = re.compile(r'\s*(\S)')
-_PLAIN_SENTENCE_BREAK = re.compile(r'[.!?]+\s+(?P<next>\S)')
+_PLAIN_SENTENCE_BREAK = re.compile(
+    r'[.!?]+(?:["»”」』]|\*\*|__)*\s+(?P<next>\S)'
+)
 _CHAT_SENTENCE_COUNTS = (
     re.compile(r'\b(?:responde|escribe|explica)\s+en\s+([1-5]|una|dos|tres|cuatro|cinco)\s+(?:frases?|oraciones?)\b'
                r'|(?:^|(?<=[?!.]))\s*([1-5]|una|dos|tres|cuatro|cinco)\s+(?:frases?|oraciones?)\s+y\s+un\s+emoji\b', re.I),
@@ -286,7 +288,13 @@ def complete_sentence_prefix(text, count):
         if not boundary['next'].isupper():
             continue
         prefix = text[:boundary.start('next')].rstrip()
-        if not re.search(r'\b[A-Z]\.$', prefix) and sentence_count(prefix) == count:
+        # A second capital inside a quotation or strong emphasis is not a
+        # new reply. Keep the closing marks in the final, visible sentence.
+        if (prefix.count('"') % 2 or prefix.count('**') % 2 or prefix.count('__') % 2
+                or any(prefix.count(left) != prefix.count(right)
+                       for left, right in ('«»', '“”', '「」', '『』'))):
+            continue
+        if not re.search(r'\b[A-Z]\.[\x22»”*_]*$', prefix) and sentence_count(prefix) == count:
             return prefix
     return None
 

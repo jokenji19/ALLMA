@@ -254,3 +254,15 @@ def test_markdown_number_inside_emphasis_keeps_examples_and_section_order():
     assert layout.render(text.replace('3)', '4)')) == (expected, True)
     for wrong in (text.replace('Raccolta', 'Consegna'), text.replace('Raccolta', 'Altro'), text.split('**3)')[0]):
         assert layout.render(wrong) == (wrong, False)
+
+
+def test_social_reply_waits_for_the_actual_close_of_quoted_or_bold_prose():
+    from allma_model.utils.output_contract import complete_sentence_prefix
+
+    for opening in ('**Prima metti in pausa il frullatore.**', '__Check the latch first.__',
+                    'Puoi dirle: «Ci sentiamo domani?»', 'She said “I can meet later.”'):
+        assert complete_sentence_prefix(opening + '\n\nHere', 1) == opening
+        assert complete_sentence_prefix(opening + ' Poi', 2) is None
+    for partial in ('Mi scrive: "Aspetta. Arrivo', '**È tardi. Ora', 'Dice «Ciao!» mentre esce.',
+                    '«Vado. Torno subito.» Adesso', 'Parla con **M.** Rossi.'):
+        assert complete_sentence_prefix(partial, 1) is None

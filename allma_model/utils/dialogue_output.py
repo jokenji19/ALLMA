@@ -45,6 +45,11 @@ _CONVERSATIONAL_DELIVERY = re.compile(
     r"(?m)^[ \t]*(?:\*{1,2})?(?:risposta(?: finale)?|answer|response|respuesta|réponse)"
     r"(?:\*{1,2})?[ \t]*:\*{0,2}[ \t]*", re.I)
 
+_REPORTED_DIRECTIVE = re.compile(
+    r"^(?:the prompt (?:asks|instructs) me to (?:reply|respond|answer)|"
+    r"il prompt mi (?:chiede|dice) di rispondere)\b[^.!?\n]{0,240}[.!](?=\s|$)", re.I)
+_DIRECTIVE_STARTS = ('the prompt ', 'il prompt ')
+
 
 _PRIVATE_INSTRUCTION_NOTE = re.compile(
     r"(?im)^[ \t]*(?:wait[,!]?\s+)?(?:i (?:need|have) to (?:follow|apply|obey) (?:the |my )?"
@@ -76,7 +81,11 @@ def hold_conversational_opening(text, request):
     original = request.strip()
     if not original:
         return False
-    return original.startswith(head) or head.startswith(original) or _CONVERSATIONAL_PLAN.match(head) is not None
+    if original.startswith(head) or head.startswith(original) or _CONVERSATIONAL_PLAN.match(head):
+        return True
+    prefix = head[:12].casefold()
+    return (any(prefix.startswith(p) or p.startswith(prefix) for p in _DIRECTIVE_STARTS)
+            and not _REQUESTS_ANALYSIS.search(request))
 
 
 def _conversational_projection(text, request):
@@ -84,6 +93,11 @@ def _conversational_projection(text, request):
     original = request.strip()
     echo = bool(original and (head.rstrip() == original or head.startswith(original + '\n')))
     tail = head[len(original):].lstrip() if echo else head
+    if directive := _REPORTED_DIRECTIVE.match(tail):
+        tail = tail[directive.end():].lstrip()
+        if label := _CONVERSATIONAL_DELIVERY.match(tail):
+            tail = tail[label.end():].lstrip()
+        return tail, True
     plan = _CONVERSATIONAL_PLAN.match(tail)
     if plan:
         final = _CONVERSATIONAL_DELIVERY.search(tail, plan.end())
@@ -154,10 +168,14 @@ def frame_echo(text, continuity, *, partial=False):
         return 0
     instruction, payload = frame
     candidate = text.lstrip()
-    for head in (instruction.strip(), instruction.partition('. ')[2].strip()):
+    first, separator, rest = instruction.partition('. ')
+    for head in (instruction.strip(), rest.strip(), first + '.' if separator else ''):
         if len(head) < 20:
             continue
-        if partial and head.startswith(candidate):
+        emphasized = '**' + head + '**'
+        if candidate.startswith(emphasized):
+            head = emphasized
+        if partial and (head.startswith(candidate) or emphasized.startswith(candidate)):
             return len(text)
         if candidate.startswith(head):
             # Wait for the verified answer if the generator has copied its

@@ -2598,7 +2598,7 @@ class ALLMACore:
             if thread.topic:
                 user_rows = [item for item in history if item.role == 'user']
                 thread_reports = thread.reports(message, (item.content for item in user_rows))
-                if len(thread_reports) < 2:
+                if len(thread_reports) < 2 or (thread.prior_question and not thread._condition_report(message, thread_reports)):
                     try:
                         archive_lookup = True
                         fallback = self.conversational_memory.search_user_reports(
@@ -2662,8 +2662,6 @@ class ALLMACore:
             topic = self.topic_extractor.extract_topic(message)
             
             # PHASE 21: Format conversation history into ChatML for context
-            conversation_turns = []
-            native_history = []
             prompt_history = (self.decision_runtime.prompt_history(history, turn_decision)
                               if not personal_request else history)
             turn_decision['administrative_turns_removed'] = len(history) - len(prompt_history)
@@ -2676,44 +2674,7 @@ class ALLMACore:
             if thread.topic and thread_reports and dialogue_task is None:
                 prompt_history = thread.project_history(prompt_history, request=message, reports=thread_reports)
             turn_decision['reasoning_history_turns_removed'] = before_focus - len(prompt_history)
-            if history:
-                # OPTIMIZATION for Prefix Caching: Do avoiding sliding windows every turn to keep LlamaCache tree valid!
-                # We extend the history limit to 20 to allow flat TTFTs, relying on the model's 2048 context.
-                history_limit = 20
-                recent_history = prompt_history[-history_limit:]
-                
-                for msg in recent_history:
-                    role = msg.role  # "user" or "assistant"
-                    from allma_model.core.autobiographical_identity import history_content
-                    if role == 'assistant' and msg.metadata.get('source') in (
-                            'reference_excerpt', 'reference_comparison', 'saved_reference_recall', 'web_search', 'weather_data'):
-                        content = '[Testo di fonte pubblica consultabile nella chat.]'
-                    else:
-                        content = history_content(msg).replace('<|im_start|>', '').replace('<|im_end|>', '')
-                    
-                    # For assistant messages, strip internal blocks (LEGACY [[TH]] and NEW <think>)
-                    if role == "assistant":
-                        # Strip [[PENSIERO]]/[[TH]]
-                        content = re.sub(r'\[\[(PENSIERO|TH):.*?\]\]\s*', '', content, flags=re.DOTALL)
-                        # Strip <think>...</think> (THE THOUGHT LEAK FIX)
-                        content = re.sub(r'<think>.*?</think>\s*', '', content, flags=re.DOTALL).strip()
-                    
-                    try:
-                        if content:
-                            max_hist_chars = 900 if is_complex else 550
-                            if len(content) > max_hist_chars:
-                                content = content[-max_hist_chars:]
-                    except Exception:
-                        pass
-                    
-                    # Format into ChatML
-                    if content:
-                        native_history.append({'role':role, 'content':content})
-                        conversation_turns.append(f"<|im_start|>{role}\n{content}<|im_end|>")
-                
-            conversation_history_str = "\n".join(conversation_turns)
-            logging.info(f"📜 [Conversation History] Injecting {len(conversation_turns)} turns into context")
-            
+            include_history = True
             # Ottieni il contesto del progetto
             project_context = self._get_project_context(user_id, topic)
             
@@ -2735,8 +2696,7 @@ class ALLMACore:
                     # a separate subject from the new self-reported experience.
                     turn_workspace = replace(turn_workspace, independent=True, previous='', preceding_questions=())
                     turn_decision['reasoning_history_turns_removed'] = before_focus
-                    native_history = []
-                    conversation_history_str = ''
+                    include_history = False
                     use_personal_memory = False
             from allma_model.emotional_system.relational_perception import plan as relational_plan
             relational = self.brain_activity.call('understanding', relational_plan,
@@ -3080,7 +3040,10 @@ class ALLMACore:
 
                 if dialogue_task is not None:
                     system_prompt += '\n' + dialogue_task.instruction()
+                authored_fact = ''
                 if wants_draft and contract is None:
+                    from allma_model.core.autobiographical_identity import sender_preference
+                    authored_fact = sender_preference(message)
                     system_prompt += ('\nScrivi direttamente il messaggio che la persona può inviare, nella sua voce. '
                                       'Conserva i dettagli e il destinatario indicati dall’utente. '
                                       'La risposta contiene il messaggio pronto, senza spiegare il compito o mostrare il ragionamento.')
@@ -3343,13 +3306,21 @@ class ALLMACore:
                     }
                 if turn_workspace.purpose != 'reaction' or not chat_signals.reaction:
                     system_prompt += turn_workspace.instruction(user_prompt=model_message)
-                from allma_model.utils.conversation_thread import chat_focus, plan_reply
+                from allma_model.utils.conversation_thread import chat_focus, plan_reply, short_exchange
                 # Resolve indirect turns before generation. Never complete the
                 # answer from the cue, a language lookup or a stored utterance.
                 focus = (chat_focus(thread, message, history, thread_reports)
                          if thread.topic else continuity.chat_focus)
+                # Emotional support is a delivery instruction, not a format
+                # requested by the speaker. Preserve both the affective role
+                # and the event when an ironic follow-up needs its antecedent.
+                affective_aside = bool(
+                    support_task and focus in ('contrast', 'tone', 'positive_outcome')
+                    and not formatted_support
+                    and short_exchange(focus, message)
+                )
                 protected_turn = (
-                    contract or support_task or wants_draft or goal_context or dialogue_task or local_material
+                    contract or (support_task and not affective_aside) or wants_draft or goal_context or dialogue_task or local_material
                     or answer_correction or (explicit_memory_request(continuity.task_content) and not thread.topic)
                     or answer_layout or sentence_limit or word_limit or emoji_limit is not None
                     or language_request or explicit_language or continuity.avoid_reuse
@@ -3367,15 +3338,31 @@ class ALLMACore:
                                           ' Dai priorità al vincolo pratico.')
                 if protected_turn:
                     focus = ''
-                if focus:
+                # A self-contained draft has a named writing role. Keep the
+                # sender's actual words as data, outside assistant biography.
+                if (authored_fact and not local_material and not dialogue_task and not support_task
+                        and not (sentence_limit or word_limit or emoji_limit is not None
+                                 or answer_layout or language_request or explicit_language
+                                 or voice_delivery or continuity.continuation)):
+                    system_prompt = ('Componi un messaggio privato in italiano a nome del mittente. '
+                                     'Riporta la sua preferenza alla lettera. Solo il testo da inviare.')
+                    safe_message = model_message
+                    condensed_context = ''
+                    optional_blocks = ()
+                    legacy_optional = ''
+                    include_history = False
+                    continuity.generation_frame = (system_prompt, safe_message)
+                elif focus:
                     system_prompt, model_message, continuity.viewpoint = plan_reply(
                         thread, focus, message, history, thread_reports, language=language_code)
+                    if affective_aside:
+                        system_prompt += '\n' + support_task
                     if voice_delivery:
                         system_prompt += VOICE_INSTRUCTION
                     condensed_context = ''
                     optional_blocks = ()
-                    legacy_optional = conversation_history_str = ''
-                    native_history = []
+                    legacy_optional = ''
+                    include_history = False
                     safe_message = model_message
                     continuity.generation_frame = (system_prompt, safe_message)
                     turn_decision['conversation_focus'] = focus
@@ -3398,19 +3385,24 @@ class ALLMACore:
                                       'nello stesso ordine e ciascuna su una riga numerata. '
                                       'Sviluppa il contenuto richiesto sotto ogni intestazione. '
                                       + json.dumps(answer_layout.labels, ensure_ascii=False))
-                thinking_prefix = '<think>\n'
-                full_prompt = (
-                    f"<|im_start|>system\n{system_prompt}\n\n"
-                    f"CONTEXT:\n{condensed_context}\n{legacy_optional}<|im_end|>\n"
-                    f"{conversation_history_str}\n"
-                    f"<|im_start|>user\n{safe_message}<|im_end|>\n"
-                    f"<|im_start|>assistant\n"
-                    f"{thinking_prefix}"
-                )
-                
-                logging.info("Generating single-pass response prompt_chars=%d", len(full_prompt))
-
-                
+                # The grounded prompt already contains all selected evidence.
+                # Preserve raw turns for reasoning, render only the surviving history.
+                native_history = []
+                if include_history and prompt_history:
+                    from allma_model.core.autobiographical_identity import history_content
+                    max_hist_chars = 900 if is_complex else 550
+                    for msg in prompt_history[-20:]:
+                        role = msg.role
+                        if role == 'assistant' and msg.metadata.get('source') in (
+                                'reference_excerpt', 'reference_comparison', 'saved_reference_recall', 'web_search', 'weather_data'):
+                            content = '[Testo di fonte pubblica consultabile nella chat.]'
+                        else:
+                            content = history_content(msg).replace('<|im_start|>', '').replace('<|im_end|>', '')
+                        if role == 'assistant':
+                            content = re.sub(r'\[\[(PENSIERO|TH):.*?\]\]\s*', '', content, flags=re.DOTALL)
+                            content = re.sub(r'<think>.*?</think>\s*', '', content, flags=re.DOTALL).strip()
+                        if content:
+                            native_history.append({'role': role, 'content': content[-max_hist_chars:]})
                 # THERMAL & METABOLIC MONITORING START
                 start_temps = self.temperature_monitor.get_temperatures()
                 start_cpu = start_temps.get('cpu', 0)
@@ -3420,6 +3412,14 @@ class ALLMACore:
                 from allma_model.utils.model_comparison import controlled_reasoning_sweep
                 budget_message = message
                 budget_complexity = complexity_level
+                # Count a multi-stage explanation as a complex response before
+                # thermal admission. Keep the existing reasoning and power policy.
+                staged_explanation = (re.search(r"\b(?:passaggi|passi|fasi|steps|stages)\b", message, re.I)
+                        and re.search(r"\b(?:spiega\w*|guida\w*|descrivi\w*|explain|walk me through|describe)\b",
+                                      message, re.I) and not (contract or sentence_limit or word_limit or answer_layout))
+                if staged_explanation:
+                    from allma_model.utils.reasoning_answer_review import reasoning_requirement
+                    budget_complexity = 'COMPLEX'
                 if turn_workspace.purpose == 'revision' and turn_workspace.anchor:
                     from allma_model.utils.prompt_budget import reasoning_budget
                     revised_task = turn_workspace.anchor + '\n' + message
@@ -3442,6 +3442,44 @@ class ALLMACore:
                         cap = 448 if budget_complex else 224
                         current_max_tokens = cap if current_max_tokens == -1 else min(current_max_tokens, cap)
 
+                if staged_explanation:
+                    # At a thermal ceiling distribute the available answer
+                    # space across the whole task, preserving every requirement.
+                    tight_layout = current_max_tokens < 512
+                    if tight_layout:
+                        # Keep all requested fields on the same row. The
+                        # structure comes from the task, not its topic.
+                        guide = (
+                            'Give a compact checklist in English. A single plain-text line per step, '
+                            'starting with the number. Include all requested details in the same line.'
+                            if language_code == 'en' else
+                            'Scrivi una checklist operativa in italiano. Una sola riga per fase. '
+                            'Riunisci tutti i dettagli in ciascuna riga, numerata e senza titoli.')
+                        if re.search(r"\b(?:materiali|attrezzi|strumenti|materials|tools)\b", message, re.I) and re.search(
+                                r"\b(?:errori|rischi|sbagli|mistakes|risks|pitfalls)\b", message, re.I):
+                            guide += (' Include the tool or material, action and mistake to avoid.'
+                                      if language_code == 'en' else
+                                      ' Includi strumento o materiale, azione ed errore da evitare.')
+                    else:
+                        guide = (
+                            'Number the steps. Include each requested detail in its relevant step.'
+                            if language_code == 'en' else
+                            'Numera i passaggi. Integra i dettagli richiesti nel passaggio pertinente.')
+                    if (tight_layout and not protected_turn and not thread.topic
+                            and not native_history and not factual_target and not voice_delivery
+                            and not turn_workspace.anchor and not reasoning_requirement(message).protected
+                            and language_code in ('it','en',None)):
+                        # A self-contained procedure needs the original task,
+                        # not a rapport-building frame or recalled anecdotes.
+                        system_prompt = guide
+                        model_message += ('\nStart each step with an ordinal followed by a period.' if language_code == 'en'
+                                          else '\nInizia ogni riga con il numero progressivo seguito da un punto.')
+                        safe_message = model_message.replace('<|im_start|>', '').replace('<|im_end|>', '')
+                        condensed_context = ''
+                        optional_blocks = ()
+                        legacy_optional = ''
+                    else:
+                        system_prompt += '\n' + guide
                 # Controlled diagnostics can lower budgets, never bypass thermal caps.
                 from allma_model.utils.model_comparison import diagnostic_budgets
                 if (dialogue_task is not None and dialogue_task.kind == 'answer_checkin'
@@ -3452,7 +3490,7 @@ class ALLMACore:
                 if current_max_tokens == 512 and selected_thought_budget > 192:
                     # Preserve the ordinary planned answer space when extending reasoning.
                     current_max_tokens += selected_thought_budget - 128
-                if current_max_tokens <= 256 and not formatted_support and not focus:
+                if current_max_tokens <= 256 and not formatted_support and not focus and not staged_explanation:
                     system_prompt += '\n' + brief_answer_instruction(message)
                 prepared_chat = None
                 native_sampling = None
@@ -3518,6 +3556,23 @@ class ALLMACore:
                     full_prompt = prepared_chat.prompt
                     native_sampling = self._llm.binding.sampling()
 
+                else:
+                    # Only the legacy adapter consumes serialized history. Render
+                    # after thermal planning so both routes see the same task.
+                    conversation_history_str = "\n".join(
+                        f"<|im_start|>{row['role']}\n{row['content']}<|im_end|>" for row in native_history)
+                    thinking_prefix = '<think>\n'
+                    full_prompt = (
+                        f"<|im_start|>system\n{system_prompt}\n\n"
+                        f"CONTEXT:\n{condensed_context}\n{legacy_optional}<|im_end|>\n"
+                        f"{conversation_history_str}\n"
+                        f"<|im_start|>user\n{safe_message}<|im_end|>\n"
+                        f"<|im_start|>assistant\n"
+                        f"{thinking_prefix}"
+                    )
+
+                logging.info("Generating single-pass response prompt_chars=%d", len(full_prompt))
+
                 if personal_view is not None:
                     contains_context = getattr(getattr(self._llm, 'binding', None), 'contains_context', None)
                     turn_decision['personal_context_in_prompt'] = bool(personal_context) and (
@@ -3525,8 +3580,6 @@ class ALLMACore:
                         else personal_context in full_prompt)
                     turn_decision['personal_context_policy_applied'] = True
 
-                if not prepared_chat and current_max_tokens <= 256 and not focus:
-                    full_prompt = full_prompt.replace('<|im_start|>system\n', '<|im_start|>system\n'+brief_answer_instruction(message)+'\n', 1)
                 from allma_model.utils.thinking_stream import ThinkingStream
                 from allma_model.utils.model_comparison import diagnostic_reasoning_mode
                 closure_mode = diagnostic_reasoning_mode(context, isolated_synthetic=(
@@ -3545,6 +3598,15 @@ class ALLMACore:
                 fixed_output = bool(answer_contract or sentence_limit is not None
                                     or word_limit is not None or emoji_limit is not None)
                 required_complete = fixed_output or bool(answer_layout)
+                # Preview and generation share a single policy. For a social turn
+                # we can finish at a natural boundary, but only the whole reviewed
+                # message is committed. A later identity check must never retract it.
+                social_reply = bool(
+                    focus and not required_complete and not closure_comparison
+                    and not dialogue_task and not wants_draft and not reasoning_guard.protected
+                    and not factual_target and not local_material
+                    and short_exchange(focus, message)
+                )
                 if dialogue_task:
                     delivery_mode, delivery_reason = 'complete', 'task_completion_validation'
                 if wants_draft and contract is None:
@@ -3569,6 +3631,11 @@ class ALLMACore:
                     delivery_mode, delivery_reason = 'complete', 'factual_claim_review'
                 if reasoning_guard.protected:
                     delivery_mode, delivery_reason = 'complete', 'reasoning_answer_review'
+                bound_span = (getattr(continuity.viewpoint, 'bound_span', None)
+                              if focus and (social_reply or focus == 'recall') and not required_complete
+                              and not reasoning_guard.protected and not closure_comparison else None)
+                if social_reply or bound_span:
+                    delivery_mode, delivery_reason = 'complete', 'conversation_turn_review'
                 first_answer_ms = None
                 first_model_answer_ms = None
                 import time
@@ -3613,13 +3680,10 @@ class ALLMACore:
                 answer_shape = {'answer_sentence_limit': sentence_limit} if (
                     formatted_support and prepared_chat and prepared_chat.reasoning
                     and word_limit is None and emoji_limit is None) else {}
-                # For a single conversational move, finish at a natural
-                # sentence boundary. Generation still has the full reasoning
-                # and answer reservations. The wrapper only detects a boundary
-                # after the next sentence starts, never inside a sentence.
-                if (focus in ('contrast', 'tone', 'anecdote', 'positive_outcome', 'possible_request')
-                        and prepared_chat and prepared_chat.reasoning and not required_complete
-                        and not word_limit and emoji_limit is None and not formatted_support):
+                # This is the existing engine-neutral sentence boundary, applied
+                # to the answer phase alone. Keep the full reasoning allocation.
+                if (social_reply and prepared_chat and prepared_chat.reasoning
+                        and not formatted_support and closure_mode == 'bounded'):
                     answer_shape['answer_sentence_limit'] = 1
                 if use_context_budget:
                     answer_shape['use_context_budget'] = True
@@ -3750,6 +3814,26 @@ class ALLMACore:
                 def review_candidate(candidate, stopped, conflicting_facts=()):
                     projection = project_answer(candidate, message, continuity=continuity, draft=wants_draft)
                     text = projection.text
+                    # Never stream an unverified role. Use the same evidence in
+                    # first-pass and revision review, before all ordinary checks.
+                    if (bound_span and stopped == 'stop' and not pipeline_error
+                            and candidate.strip() and not candidate.startswith("Error")):
+                        checked = bound_span.verify(text)
+                        if checked != text:
+                            from dataclasses import replace
+                            projection = replace(projection, text=checked,
+                                reasons=(*projection.reasons, 'verified_role_span'))
+                            text = checked
+                    elif (text and social_reply and focus in ('contrast', 'positive_outcome', 'story')
+                          and not pipeline_error and stopped == 'stop'):
+                        from allma_model.utils.dialogue_perspective import event_conflict, reorient_account
+                        polarity = event_conflict(message, text)
+                        if verified := polarity or reorient_account(message, text):
+                            from dataclasses import replace
+                            reason = 'verified_event_polarity' if polarity else 'verified_event_speaker'
+                            projection = replace(projection, text=verified,
+                                reasons=(*projection.reasons, reason))
+                            text = verified
                     if (text and focus in ('reference','story','revision') and not wants_draft and not answer_contract and not answer_layout
                             and not sentence_limit and not word_limit and not emoji_limit
                             and not pipeline_error
@@ -3813,6 +3897,9 @@ class ALLMACore:
                 turn_review = {**turn_workspace.audit(), 'attempts': 1,
                     'initial_issues': list(review_issues), 'repair_status': 'not_needed',
                     'factual_verification': False}
+                if bound_span:
+                    turn_review['role_span'] = ('projected' if 'verified_role_span' in dialogue_projection.reasons
+                                                else 'matched' if finish_reason == 'stop' and response_text else 'unavailable')
                 from allma_model.utils.contribution_review import novelty, support_review
                 turn_review['contribution'] = novelty(response_text,turn_workspace.previous)
                 turn_review['support'] = support_review(response_text,
@@ -3849,7 +3936,7 @@ class ALLMACore:
                             turn_review.update(repair_status='identity_opening_removed', preview_replaced=answer_stream.emitted)
                             delivery_mode, delivery_reason = 'complete', 'reviewed_excerpt'
                 if (review_issues == ['subject_mismatch'] and focus in ('need', 'possible_request')
-                        and not required_complete and not pipeline_error and finish_reason == 'stop'
+                        and not required_complete and not pipeline_error and finish_reason in ('stop', 'length', 'max_tokens')
                         and not answer_stream.emitted):
                     # An attribution failure in a separate autobiographical
                     # sentence need not hide a complete, validated suggestion.
@@ -3862,6 +3949,20 @@ class ALLMACore:
                             review_issues = []
                             turn_review.update(repair_status='subject_aside_removed', preview_replaced=False)
                             delivery_mode, delivery_reason = 'complete', 'reviewed_excerpt'
+                if (social_reply and not pipeline_error and not answer_stream.emitted
+                        and finish_reason == 'stop'
+                        and review_issues in (['subject_mismatch'], ['unsupported_personal_claim'])):
+                    # Do not retry on a hot device or lower its safety thresholds.
+                    # Only an independent generated sentence can survive and it
+                    # must pass the complete candidate review on its own.
+                    from allma_model.utils.conversation_thread import independent_reaction
+                    for part in independent_reaction(response_text, focus):
+                        excerpt, projection, remaining, excerpt_facts = review_candidate(part, finish_reason)
+                        if not remaining:
+                            response_text, dialogue_projection, fact_check = excerpt, projection, excerpt_facts
+                            review_issues = []
+                            turn_review.update(repair_status='reviewed_chat_excerpt', preview_replaced=False)
+                            break
                 from allma_model.utils.dialogue_reasoning import repair_admission
                 admission = repair_admission(review_issues, context, gen_elapsed, self.system_monitor)
                 if pipeline_error:
@@ -3887,7 +3988,7 @@ class ALLMACore:
                         repair_context = condensed_context if working_chat else condensed_context + '\n' + legacy_optional
                         repair_messages = turn_workspace.repair_messages(system_prompt,
                             repair_context, native_history, ', '.join(review_issues),
-                            current_request=model_message if dialogue_task is not None or attributed_chat else None,
+                            current_request=model_message if dialogue_task is not None or attributed_chat or focus else None,
                             candidate=response_text)
                         repair_chat = None
                         if working_chat:
@@ -4103,7 +4204,7 @@ class ALLMACore:
                 repeated_count, _ = continuity.repeated_fragments(response.content)
                 response.metadata['dialogue_output'] = {**dialogue_projection.audit(),
                     'repeated_fragments': repeated_count, 'confirmation_requested': continuity.confirmation}
-                recovered_aside = turn_review.get('repair_status') == 'subject_aside_removed'
+                recovered_aside = turn_review.get('repair_status') in ('subject_aside_removed', 'reviewed_chat_excerpt')
                 if ((dialogue_projection.removed or identity_excerpt or recovered_aside) and response.is_valid
                         and response.metadata.get('source', 'model_generated') == 'model_generated'):
                     response.metadata['source'] = 'model_excerpt'

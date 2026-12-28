@@ -167,12 +167,36 @@ def system_instruction(memory_variant="attributed"):
     )
 
 
+# In a draft the requested speaker can be the sender. Scope a supplied
+# preference to a single message; do not exempt the rest of the response.
+_SENDER_PREFERENCE = re.compile(
+    r"^\s*(?:scrivi(?:mi)?|prepara(?:mi)?|componi)\b[^.!?;\n:]{0,88}"
+    r"\b(?:messaggio|email|mail|sms|nota|avviso)\b[^.!?;\n:]{0,72}"
+    r"\b(?:per (?:dir\w*|comunicar\w*) che|dicendo che|in cui (?:dico|spiego) che|"
+    r"a nome mio[: ]+|in prima persona[:,]?)\s+(?:io\s+)?"
+    r"(?P<preference>(?:preferisco|mi piace)\s+[\wà-ÿ][^.!?;\n]{0,65})[.!]?\s*$",re.I)
+
+
+def sender_preference(request):
+    """Offer the same evidence to framing and review, once per authored text."""
+    draft = _SENDER_PREFERENCE.fullmatch(request)
+    if not draft:
+        return ''
+    fact = draft.group('preference').strip()
+    if re.search(r"\b(?:io|anche|ma|e|però|non|allma)\b", fact, re.I):
+        return ''
+    return fact
+
+
 def unsupported_personal_claim(text, request):
     """Conservative output gate; creative roleplay is not an autobiographical claim."""
     if re.search(r'\b(?:scrivi|inventa|racconta|crea)\b.*\b(?:racconto|storia|dialogo|personaggio|poesia)\b', request, re.I):
         return False
     plain = re.sub(r'\s+', ' ', _QUOTED_SPEECH.sub(' ', text.replace('**', ''))).strip()
+    if fact := sender_preference(request):
+        plain = re.sub(r"(?<!\w)" + re.escape(fact) + r"(?=[.!?]|$)", " ", plain, count=1, flags=re.I)
     return bool(re.search(
-        r"\b(?:sto creando|sto scrivendo|ho sempre amato|ho vissuto|ho visitato|"
-        r"sono nat[oa]|mi piace|preferisco|dormo|sogno|abbiamo visitato|"
+        r"\b(?:ho (?:perso|trovato|preso|affrontato|cambiato|fatto|comprato|finito)"
+        r"\s+(?:anch[’']io|anche io|pure io)|sto creando|sto scrivendo|ho sempre amato|ho vissuto|ho visitato|"
+        r"sono (?:un (?:uomo|ragazzo)|una (?:persona|donna|ragazza))\b|sono nat[oa]|mi piace|preferisco|dormo|sogno|abbiamo visitato|"
         r"ricordo quando|mi ricordo che)\b", plain, re.I))

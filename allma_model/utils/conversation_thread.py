@@ -5,8 +5,10 @@ import json
 import re
 import unicodedata
 
+from . import dialogue_situation, transfer_roles
+
 from .dialogue_perspective import role_swap, assignments, evidence, recipient_of, attributed_actions, addressed, attribution, person_query, resolve, sender_pronoun
-from .dialogue_perspective import actor_pair, selected_clause, events_in
+from .dialogue_perspective import actor_pair, selected_clause, events_in, direct_report
 
 
 _RESUME = re.compile(
@@ -48,7 +50,7 @@ _STOP = frozenset(
 )
 _POSITIVE = re.compile(
     r"(?:^|[.!?;,—…]\s*|\n)(?:che fortuna|che meraviglia|fantastico|proprio perfetto|perfetto|"
-    r"splendid[oa]|ottimo|magnifico|bellissimo|meraviglios[oa]|splendid[oa]|sì,? certo|just perfect|how lucky|that's great|how wonderful|"
+    r"splendid[oa]|ottimo|magnifico|bellissimo|meraviglios[oa]|sì,? certo|just perfect|how lucky|that's great|how wonderful|"
     r"great|wonderful|brilliant|qué suerte|qué maravilla|genial|fantástico|quelle chance|super|génial)"
     r"\s*[.!…]*$",
     re.I,
@@ -237,6 +239,120 @@ def _speaker_turns(history):
 _LINKED_NEED = re.compile(r"\b(?:ancora|sempre|tuttora|still|again)\b",re.I)
 
 
+# A scene can be described by a speaker who is acting, affected, or
+# merely reporting. Only infer an intervention from a live constraint.
+_RESOLVED = re.compile(
+    r"\b(?:ormai|ora|adesso|già|finalmente|already|finally|now)\b.{0,32}"
+    r"\b(?:silenzio|spento|spenta|chiusa|bene|risolt\w+|quiet|fine|closed|off)\b|"
+    r"\b(?:non (?:ho|c[’']è) più|no longer|not anymore|si sente bene)\b", re.I)
+_LOUD = re.compile(r"\b(?:troppo|a (?:palla|tutto volume)|altissim\w+|assordant\w*|loud|blaring)\b", re.I)
+_OBLIGATION = re.compile(r"^(?:dev[oe]|need(?:s)? to|ha(?:ve|s) to|must)\b", re.I)
+_MAKING_SOUND = re.compile(
+    r"\b(?:sto (?:usando|facendo|suonando|ascoltando)|uso|faccio|tengo|ho|suono|ascolto|"
+    r"i(?:['’]m| am) (?:playing|using|drilling|making)|i (?:play|use|make))\b"
+    r"[^.!?;]{0,40}$",re.I)
+_TIMED_REPORT = re.compile(
+    r"\b(?:in ritardo (?:da|di)|ritard[oa] di|in anticipo di|"
+    r"late by|delayed by|overdue by)\s+\w+\s+(?:minut\w*|or[ae]|giorn\w*|settimane?|mes[ei]|"
+    r"seconds?|hours?|days?|weeks?|months?)\b",re.I)
+_EXTENDED_TASK = re.compile(
+    r"\b(?:spiega\w*|descrivi\w*|scrivi\w*|prepara(?:mi)?|elenc\w+|analizza|riassumi|"
+    r"approfondisci|sviluppa|passaggi|passo per passo|dettagliat\w+|opzioni|alternative|"
+    r"explain|write|draft|describe|outline|step by step|in detail|alternatives|options|"
+    r"compare|confronta|esempi|examples)\b",re.I)
+
+
+_DELAYED_GOAL = re.compile(
+    r"\b(?:non (?:è |sono |mi è |mi hanno )?(?:ancora )?(?:arrivat\w+|consegnat\w+|ricevut\w+)|"
+    r"still (?:waiting|missing)|hasn['’]t arrived)\b[^!?;]{0,40}\b(?:da|dopo|after|for)\s+"
+    r"(?:\d+|[a-z]+)\s+(?:minut\w*|or[ae]|giorn\w*|settimane?|mes[ei]|hours?|days?|weeks?|months?)\b", re.I)
+
+
+def _noise_actor(message, sound):
+    """Use only the clause governing the obstruction, not the next deadline."""
+    before = re.split(r"[,.;!?]|\s+(?:e|ma|mentre|and|while|but)\s+",message[:sound.start()],flags=re.I)[-1]
+    if re.search(r"\b(?:non|not)\b",before,re.I):
+        return ''
+    if _MAKING_SOUND.search(before):
+        return 'sender'
+    if re.search(r"\b(?:stanno|ascolta|ascoltano|tengono|they (?:are|play))\s+[^,;.!?]{0,20}$", before, re.I):
+        return 'other'
+    if re.search(r"\b(?:vicin\w*|fratello|sorella|coinquilin\w+|collega|tecnico|operai\w*|vicinato|"
+                 r"neighbor|neighbour|roommate|brother|sister)\b",before,re.I):
+        return 'other'
+    return ''
+
+
+def independent_reaction(text, act):
+    """Offer one intact, self-contained adjacent unit to the *full* reviewer.
+
+    This is deliberately not a sentence filter. Do not join surviving pieces,
+    change pronouns, infer missing verbs or drop a condition/exception.
+    """
+    if act not in ('story','tone','contrast','need','possible_request','anecdote','positive_outcome'):
+        return
+    if len(text)>960 or re.search(r'[<>{}\[\]"«»“”\x60*#|]|\n\s*\n|\.\.\.|…|https?://',text):
+        return
+    from .output_contract import complete_sentence_prefix, valid_sentence_count
+    first = complete_sentence_prefix(text, 1)
+    if not first or not valid_sentence_count(text, 2):
+        return
+    last = text[len(first):].strip()
+    if not last.endswith(('.', '!', '?')) or re.search(
+            r"\b(?:però|ma|eppure|tranne|senza|oppure|anzi|solo|se|quando|perché|quindi|infatti|"
+            r"non|mai|devi|attenzione|evita|rischi\w*|pericolo|because|unless|but|except|never|"
+            r"only|if|instead|warning|avoid|danger|must|don't|cannot)\b",text,re.I):
+        return
+    # Positive evidence of an autonomous reaction, away from self-report.
+    # A prefix cannot be used to salvage a multistep instruction.
+    for own, peer in ((first,last),(last,first)):
+        if not re.match(r"^(?:(?:io|personalmente)[, ]+)?(?:mi piace|preferisco|ho|sono|mi ricordo|"
+                        r"ricordo quando|i (?:have|am|prefer|like)|i['’]ve)\b",own,re.I):
+            continue
+        if not (4<=len(peer.split())<=32 and re.search(
+                r"\b(?:tu|ti|tuo|tua|tuoi|tue|hai|avrai|sarai|puoi|potresti|chiedi|prova|"
+                r"you|your|you['’]ve|you['’]re)\b",peer,re.I)):
+            continue
+        if re.search(r"\b(?:io|me|questo|quello|così|poi|anche|invece|quindi|lo stesso|"
+                     r"i|me|also|that too|then|same|instead|so)\b",peer,re.I):
+            continue
+        yield peer
+
+
+def short_exchange(act, request):
+    """Eligible spontaneous replies. A task or an explicit format takes priority."""
+    if act not in ('story','need','contrast','tone','positive_outcome','anecdote','possible_request','revision','reference'):
+        return False
+    if (len(request) > 540 or _EXTENDED_TASK.search(request) or _TASK_VERB.search(request)
+            or _ASKS_FOR_HELP.search(request) or _SIGNED_REQUEST.match(request) or request.count('?') > 1):
+        return False
+    if _QUESTION.search(request) and act != 'reference':
+        return False
+    return True
+
+
+_PREFERENCE_REPORT = re.compile(
+    r"^(?:a me\s+)?(?P<verb>mi piacciono|mi piace|preferisco|i like|i prefer)\s+"
+    r"(?P<object>[\w ’'\-]{1,90}?)(?=[.!]?$|,?\s+(?:ma|però|but|although)\s+)", re.I)
+_PREFERENCE_QUERY = re.compile(
+    r"^(?:(?:e|ma|and|so) )?(?:(?:a me )?(?:cosa|che cosa) (?:mi )?(?:piace|piacciono|preferisco)"
+    r"|what do i (?:like|prefer))\s*\?$", re.I)
+
+
+def _personal_preference(report, query):
+    """Use a current self-report, independently of a one-off decision."""
+    if not direct_report(report) or not _PREFERENCE_QUERY.fullmatch(query.strip()):
+        return ''
+    match = _PREFERENCE_REPORT.match(report)
+    if not match or re.search(
+            r"\b(?:preferisco|mi piace|mi piacciono|I prefer|I like)\b", report[match.end():], re.I):
+        return ''
+    verb = match['verb'].lower()
+    if ('prefer' in verb) != ('prefer' in query.lower()):
+        return ''
+    return match[0].strip()
+
+
 def chat_focus(thread, request, history, reports=()):
     """Bounded, per-turn pragmatic hints, never a reply or a second inference."""
     text = _LITERAL.sub(' ', request[:1200]).strip()
@@ -245,14 +361,26 @@ def chat_focus(thread, request, history, reports=()):
     # A stated need for an existing item is distinct from asking ALLMA to
     # issue, draft, or fetch it. Keep explicit tasks in their usual route.
     help_marker = _ASKS_FOR_HELP.search(text)
-    if help_marker and not (help_marker[0].lower() == 'mi serve' and _low_power_task(text)
+    if help_marker and not (thread.situation and thread.situation.focus == 'need') and not (
+                            help_marker[0].lower() == 'mi serve' and _low_power_task(text)
                             and not _ASKS_FOR_HELP.search(text, help_marker.end())):
         return ''
+    if _PREFERENCE_QUERY.fullmatch(text):
+        prior = _speaker_turns(history)
+        if prior and _personal_preference(prior[-1], text):
+            return 'reference'
     if thread.topic:
         return 'recall' if thread.recall_evidence(request, reports) else ''
+    if _EXTENDED_TASK.search(text):
+        # A verb such as "prepara" can be an imperative or a predicate
+        # inside a who-question. Require a matching report, not a verb alone.
+        if (re.match(r"^(?:(?:e|ma|and|but) )?(?:chi|who)\b", text, re.I)
+                and _QUESTION.search(text) and person_query(text, _speaker_turns(history))):
+            return 'reference'
+        return ''
     if thread.cue:
         return thread.cue
-    if not _QUESTION.search(text) and _LINKED_NEED.search(text):
+    if not _QUESTION.search(text) and not _RESOLVED.search(text) and _LINKED_NEED.search(text):
         prior = _speaker_turns(history)
         if prior and _NOISE_SOURCE.search(prior[-1]) and _GOAL.search(text):
             return 'need'
@@ -267,6 +395,12 @@ def chat_focus(thread, request, history, reports=()):
         # even if neither is the sender.
         observed = events_in(text) if _NOISE_SOURCE.search(text) else ()
         if len(observed) == 2 and len({event.actor for event in observed}) == 2:
+            # A live obstacle can be urgent without a numerical deadline.
+            # Two actions alone (e.g. a concert report) do not imply a request.
+            if _LOUD.search(text) and any(
+                    _OBLIGATION.search(e.predicate) and not _NOISE_SOURCE.search(e.original)
+                    for e in observed):
+                return 'need'
             return 'story'
     if not _QUESTION.search(text) and (actor_pair(text) or assignments([text], '')) and not _AMEND.search(text):
         return 'story'
@@ -296,6 +430,12 @@ def chat_focus(thread, request, history, reports=()):
     ongoing = (recent and re.search(r"\b(?:ancora|sempre|still|todavía|encore)\b", text, re.I)
                and re.search(r"\b(?:fra|tra|entro|in|within|dans|en)\s+\w+\s+"
                              r"(?:minut\w*|or[ae]|hours?|heures?|horas?)\b", text, re.I))
+    # Impersonal reports of a change in availability are observations.
+    # Preserve the event for a later appraisal without soliciting a task.
+    if (len(text.split()) <= 24 and not _QUESTION.search(text) and not _EXTENDED_TASK.search(text)
+            and (_TIMED_REPORT.search(text) or _DELAYED_GOAL.search(text)
+                 or (direct_report(request) and _STATE_CHANGE.search(text) and _outcome(text)))):
+        return 'story'
     if (thread.owns_event or _PERSONAL.search(text) or ongoing) and not _QUESTION.search(text):
         if ongoing or _CONSEQUENCE.search(text) or re.search(r"\d+\s*%", text):
             return 'need'
@@ -385,14 +525,13 @@ def _replacement_scope(current, previous, request):
     return ''
 
 
-def _context_facts(thread, act, request, recent, reports):
+def _context_facts(thread, act, request, turns, reports):
     if act == 'recall':
         return list(thread._active_reports(request, reports))
     if thread.incident:
         return [thread.incident]
     if act not in ('reference', 'revision', 'tone', 'need'):
         return []
-    turns = _speaker_turns(recent)
     if act == 'reference' and turns and (attribution(turns[-1]) or recipient_of(turns[-1])):
         return turns[-1:]
     if act == 'tone':
@@ -429,25 +568,80 @@ def focus_prompt(thread, act, request, recent, reports, *, language=None):
     return plan_reply(thread, act, request, recent, reports, language=language)[:2]
 
 
+_MEETING_PERSON = re.compile(
+    r"(?i:\b(?:dove (?:devo |dovrò )?incontr(?:are|o)|where (?:do i |should i |will i )?meet)) "
+    r"([A-ZÀ-Þ][a-zà-ÿ]{1,28})\?$"
+)
+_MEETING_PLACE = re.compile(
+    r"\b(?P<who>[A-ZÀ-Þ][a-zà-ÿ]{1,28}) "
+    r"(?:mi aspetta|mi attende|will meet me|is waiting for me) "
+    r"(?P<where>(?:sotto |davanti |vicino |all[’']|al |alla |nel |nella |in |at |under |near |outside )"
+    r"[\w’' -]{2,80})[.!]?$"
+)
+
+
+def _meeting_location(question, evidence):
+    """Only a named, affirmative, uniquely scoped location can answer where."""
+    person = _MEETING_PERSON.search(question.strip())
+    place = _MEETING_PLACE.search(evidence.strip())
+    if not person or not place or place['who'] != person[1]:
+        return ''
+    if re.search(r"\b(?:non|forse|oppure|anche|o|not|or|maybe|instead|se|if|ma|e|and|my|mio|mia)\b",
+                 place['where'], re.I):
+        return ''
+    if re.search(r"\b(?:non|not|mai|forse|maybe|dice|says|suppongo|credo)\b|[«»“”\u0022]", evidence, re.I):
+        return ''
+    return place['where']
+
+
 def plan_reply(thread, act, request, recent, reports, *, language=None):
     """Quote bounded user evidence separately from the new turn and its intent."""
+    if thread.situation and act == thread.situation.focus:
+        return thread.situation.frame(request)
     if language not in ('es','fr') and re.search(
             r"\b(?:the|and|my|you|about|that|just|what|could|meant|we|really|actually|i will|i[’']m|"
             r"him|them|she|whose|who|their)\b", request, re.I):
         language = 'en'
     english = language == 'en'
+    if thread.transfer and act in ('story', 'reference', 'revision'):
+        state, field = thread.transfer
+        if not english and re.search(r"\b(?:I lent|returned it|handed it|gave it)\b", request):
+            english = True
+        from .dialogue_perspective import BoundSpan, Viewpoint
+        lookup = act == 'reference'
+        value = transfer_roles.person(state, field) if lookup else transfer_roles.report_span(state)
+        view = Viewpoint(facts=(state.clause,), english=english, bound_span=BoundSpan(value, lookup))
+        if lookup:
+            detail = transfer_roles.evidence(state, field, english)
+            prompt = ('Answer with the person in the record.' if english else
+                      'Indica la persona citata nel dato.')
+            return prompt, request + '\n' + detail, view
+        prompt = ('Confirm the event in second person, preserving the roles.' if english else
+                  'Conferma il fatto mantenendo le persone indicate.')
+        return prompt, value, view
     intent = _INTENT[act][int(english)]
-    facts = _context_facts(thread, act, request, recent, reports)
+    turns = _speaker_turns(recent) if act in ('reference', 'revision', 'tone', 'need') else []
+    facts = _context_facts(thread, act, request, turns, reports)
     from .dialogue_perspective import grounded_view
 
     lookup = act == 'reference'
-    records = [turn for turn in _speaker_turns(recent)
+    note = ''
+    if lookup and _PREFERENCE_QUERY.fullmatch(request.strip()):
+        prior = turns
+        if prior and (note := _personal_preference(prior[-1],request)):
+            facts = [note]
+    records = [turn for turn in turns
                if not turn.endswith(('?', '？'))] if lookup else []
     # Retain this exact attribution through prompt construction and delivery.
     # A model's answer is never used as a new assertion by the speaker.
     basis = facts if lookup else [*facts[-1:], request]
     view = grounded_view(basis, request, english, lookup=lookup, reports=records,
                          confirm=act in ('story','revision'))
+    if note:
+        prompt = ('Recall only the other speaker’s stated preference. Use second person in English.'
+                  if english else 'Ricorda la preferenza di chi ti parla. Rispondi in italiano in seconda persona.')
+        evidence_text = json.dumps(addressed(note, english), ensure_ascii=False)
+        return prompt, evidence_text + '\n' + request, view
     if thread.prior_question and (act != 'recall' or len(facts) != 1):
         # If a condition already picked a unique report, an old question
         # can become a tempting but incorrect target for verbatim retrieval.
@@ -461,6 +655,16 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
         context = 'Messaggi precedenti'
         changes = 'Aggiornamento'
         prompt = f'Conversazione in {lang} tra amici. Parla in modo spontaneo e concreto.'
+    if act == 'recall' and len(facts) == 1 and thread.prior_question and thread._condition_report(request, facts):
+        # A condition changes the scope, not the original question's target.
+        prompt = ('Answer the original question under this condition using the note.' if english else
+                  f'Rispondi in {lang} alla domanda iniziale nella condizione indicata. Usa solo il dato pertinente.')
+        if location := _meeting_location(thread.prior_question, facts[0]):
+            from dataclasses import replace
+            from .dialogue_perspective import BoundSpan
+            view = replace(view, bound_span=BoundSpan(location, False))
+        detail = json.dumps(facts[0], ensure_ascii=False)
+        return prompt, (detail + '\n' + thread.prior_question + '\n' + request).replace('<|', '').replace('|>', ''), view
     if act == 'recall':
         # The question is last. A resolved condition is the only evidence for
         # that case, even if a different plan was active in the preceding turn.
@@ -485,7 +689,7 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
             intent = ('State the updated roles, addressing me as you and keeping names.'
                       if english else 'Indica chi fa cosa dopo la correzione. Dammi del tu e mantieni i nomi.')
     if act == 'reference' and len(facts) == 1 and _QUESTION.search(request):
-        prior = [turn for turn in _speaker_turns(recent)
+        prior = [turn for turn in turns
                  if _AMEND.search(turn) or not _QUESTION.search(turn)]
         allocation = ((len(prior) > 1 and _replacement_scope(
             prior[-1], prior[-2], request) == facts[0])
@@ -503,7 +707,7 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
         # predicate. Invert only the immediately preceding user assignment.
         allocations = assignments([facts[-1], request], request)
     elif act in ('story','reference') and not view.quoted and not view.candidates:
-        records = [item for item in _speaker_turns(recent) if not _QUESTION.search(item)]
+        records = [item for item in turns if not _QUESTION.search(item)]
         if act != 'reference':
             records = [request]
         if (records and len(request) <= 460 and not _DEPENDENT_CORRECTION.search(records[-1])
@@ -511,7 +715,7 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
             allocations = assignments(records, request)
     if lookup and not view.allocation and facts and not view.quoted and not view.candidates:
         from .dialogue_perspective import paired_followup
-        if contrast := paired_followup(_speaker_turns(recent),request,facts[-1]):
+        if contrast := paired_followup(turns,request,facts[-1]):
             from dataclasses import replace
             view = replace(view,allocation=contrast)
     if view.allocation and act == 'reference':
@@ -521,8 +725,15 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
                   'Dimmi solo chi fa cosa in una frase in italiano.')
         if view.allocation[0] in ('tu', 'you'):
             prompt += (' Use second person.' if english else ' Usa la seconda persona.')
-        parts.extend((' '.join(view.allocation) + '.', request))
+        fact = ' '.join(view.allocation) + '.'
+        if re.fullmatch(r"(?:(?:e|ma|and|but) )?(?:lui|lei|him|her|he|she)\s*\?", request.strip(), re.I):
+            # Put the resolved event after an elliptical question so the
+            # addressee sees a single, grounded name and predicate last.
+            parts.extend((request, json.dumps(fact, ensure_ascii=False)))
+        else:
+            parts.extend((fact, request))
         return prompt, '\n'.join(parts).replace('<|', '').replace('|>', ''), view
+    projected_report = False
     if view.candidates:
         prompt = ('Ask for clarification in a direct question with both names.'
                   if english else 'Chiedi un chiarimento in modo diretto, usando i due nomi e il punto interrogativo.')
@@ -563,13 +774,22 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
             prompt += (' Use second person.' if english else ' Usa la seconda persona.')
         parts.append(json.dumps(target, ensure_ascii=False))
     elif (act == 'story' and not facts and not actor_pair(request) and not attribution(request)
-          and not _QUESTION.search(request) and re.match(r'^(?:ho|sono|io|I)\b', request, re.I)):
-        # Record the reporting role as data, outside private instructions.
-        # Avoid converting another person's account or an embedded quotation.
+          and not _QUESTION.search(request) and re.match(r'^(?:ho|sono|io|I|l[’\x27]ho|mi sono|mi sento|mi piace|mi piacciono|preferisco)\b', request, re.I)):
+        # Put a first-person fact in a single frame. If the projection is
+        # uncertain, keep the source verbatim instead of mixing perspectives.
         target = addressed(request, english)
-        if target != request:
-            parts.append(('Your perspective' if english else 'Dal tuo punto di vista') + ' — ' +
-                         json.dumps(target, ensure_ascii=False))
+        if not english and target == request and re.match(r"^l[’']ho\b", request, re.I):
+            target = re.sub(r"^l([’'])ho\b", r"L\1hai", request, count=1, flags=re.I)
+        # Negation must remain attached to its original predicate. The
+        # action extractor vetoes negative events, but a listener-frame
+        # projection of the whole statement can keep the polarity intact.
+        plain_report = direct_report(request) or (
+            not english and direct_report(re.sub(r"\bnon\b", " ", request, flags=re.I))
+            and not re.search(r"\b(?:detto|riferito|raccontato|citato|scritto|dice)\b",request,re.I)
+        )
+        if target != request and plain_report:
+            projected_report = True
+            parts.append(json.dumps(target, ensure_ascii=False))
     elif act == 'story' and not facts and personal_note:
         target = addressed(personal_note, english)
         if target != personal_note:
@@ -584,16 +804,36 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
     # Ground an ironic closing in the event. The facts remain user text,
     # even when the last words carry the opposite sentiment.
     closing = _appraisal(request) if act == 'contrast' else None
-    if closing and closing.start() and _outcome(request[:closing.start()])<0:
+    if act == 'contrast' and not facts and (lead := _OPEN_PRAISE.match(request)) and not closing:
+        parts.append(('Irony: ' if english else 'Ironia: ') + json.dumps(lead[0].strip(' ,!:…'), ensure_ascii=False))
+        incident = request[lead.end():]
+        # An opening exclamation is the speaker's stance, not an outcome.
+        # Mark the actor of the actual event in listener coordinates.
+        parts.append(addressed(incident, english) if direct_report(incident) else incident)
+    elif closing and closing.start() and _outcome(request[:closing.start()])<0:
         event = request[:closing.start()].strip()
         aside = request[closing.start():].strip(' .,!;…—')
-        parts.append(('Sarcasm' if english else 'Ironia') + ' — ' + json.dumps(aside, ensure_ascii=False))
-        parts.append(event)
+        parts.append(('Irony: ' if english else 'Ironia: ') + json.dumps(aside, ensure_ascii=False))
+        # A compound first-person account is still the speaker's turn.
+        # Keep each predicate with its own subject, even after an ironic aside.
+        parts.append(('My experience: ' if english else 'Il mio racconto: ') + event)
     elif act in ('contrast','tone') and facts:
-        preceding = _POSITIVE.sub('', facts[-1][:200]).strip()
+        previous = facts[-1][:200]
+        end = _appraisal(previous)
+        preceding = previous[:end.start()].strip() if end and end.start() else previous
         parts.append(('Earlier: ' if english else 'Prima: ') + preceding)
-        parts.append(request)
-    elif (not allocations or act == 'reference') and not view.candidates and not view.quoted:
+        if _ADDITIVE_ADVERSE.search(request):
+            # The previous incident and the aside have the same narrator.
+            # Check verbatim echoes against both, not the latest aside alone.
+            if direct_report(preceding) and direct_report(request) and not view.quoted:
+                from dataclasses import replace
+                view = replace(view, source=preceding.rstrip('.!') + '. ' + request)
+            parts.append(('Now: ' if english else 'Ora: ') + request)
+        elif closing and not closing.start():
+            parts.insert(0, ('Irony: ' if english else 'Ironia: ') + json.dumps(request, ensure_ascii=False))
+        else:
+            parts.append(request)
+    elif (not allocations or act == 'reference') and not view.candidates and not view.quoted and not projected_report:
         parts.append(request)
     if not allocations and not view.quoted and act in ('story','anecdote','positive_outcome','possible_request','need','contrast','tone'):
         if act == 'story' and attribution(request):
@@ -608,45 +848,96 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
                    f' Parla con me in {lang}, come un amico, con una sola frase breve.')
     elif act in ('reference','revision') and not view.candidates:
         prompt += (' Reply directly in one short sentence.' if english else ' Rispondi con una sola frase breve e diretta.')
-    # The same adjective can express disappointment or relief. A favorable
-    # appraisal alone is too weak to assert sarcasm.
-    if act in ('contrast', 'tone'):
-        event = facts[-1] if facts else request
-        adverse = act == 'contrast' or _outcome(event) < 0 or _conflict(event)
-        if adverse:
-            prompt = ("You are chatting with a friend. The praise is ironic. In English, respond to the specific setback."
-                      if english else "L’elogio è ironico. Rispondi in italiano con empatia a un dettaglio del contrattempo.")
-            if act=='tone' and _conflict(event):
-                prompt += (' Take the discomfort seriously.' if english else ' Prendi sul serio il disagio.')
-    if act == 'positive_outcome' or (act == 'tone' and _outcome(event)>0):
-        prompt = ("In English, congratulate the sender on a specific detail of the good news." if english else
-                  "L’utente è contento. Condividi il sollievo in italiano, citando un dettaglio.")
+    # Keep evaluation and evidence separate: a favorable appraisal
+    # alone is too weak to assert sarcasm.
+    event = facts[-1] if facts else request
+    tone_outcome = _outcome(event) if act == 'tone' else 0
+    adverse = act == 'contrast' or (act == 'tone' and (tone_outcome < 0 or _conflict(event)))
+    favorable = act == 'positive_outcome' or tone_outcome > 0
     if act in ('possible_request','need'):
         subject = thread.practical_subject
         evidence_text = ' '.join([*facts[-1:],request])
-        prompt = ('Give me a practical first step in one English sentence.' if english else
-                  'Un suggerimento pratico in una frase italiana. Dammi del tu.')
-        if subject == 'air' and (target := _AIR_TARGET.search(evidence_text)):
-            parts.append(('How can I stop the draft from the open ' if english else
-                          'Come posso evitare che entri il freddo dalla ') + target[0] + '?')
-        elif subject == 'noise' or _NOISE_SOURCE.search(evidence_text):
-            sources = [e for e in view.events if _NOISE_SOURCE.search(e.original)]
-            if len(sources) == 1 and sources[0].actor == 'sender':
-                prompt = ('The writer controls the noise. Advise them in English.' if english else
-                          'Chi scrive sta facendo rumore. Dagli del tu e consiglia un gesto pratico in italiano.')
-            elif len(sources) == 1:
-                prompt = ('The writer needs quiet. Give practical advice in English.' if english else
-                          'A chi scrive serve silenzio. Rispondi in italiano.')
-                parts.append(('How do I ask for a short break from the noise?' if english else
-                              'Come posso chiedere a chi fa rumore una breve pausa?'))
-            else:
-                parts.append(('How can I find a quiet place?' if english else
-                              'Come posso procurarmi subito un po’ di tranquillità?'))
+        prompt = ('Consider the goal and its deadline.' if english else 'Considera lo scopo e la scadenza.')
+        if subject == 'air':
+            prompt = ('Suggest the simplest way to close the reported opening.' if english else
+                      'Quale apertura conviene chiudere adesso?')
         elif _low_power_task(request):
             parts.append('How can I keep access to the digital document without power?' if english else
                          'Come mantengo l’accesso al documento digitale senza consumare la batteria?')
-        elif _IMMINENT.search(evidence_text):
-            prompt += (' Account for the deadline.' if english else ' Rispetta la scadenza.')
+        elif subject == 'noise' or _NOISE_SOURCE.search(evidence_text):
+            sources = [e for e in view.events if _NOISE_SOURCE.search(e.original)]
+            maker = sources[0].actor if len(sources) == 1 else ''
+            if not sources and direct_report(request) and (sound := _NOISE_SOURCE.search(request)):
+                maker = _noise_actor(request, sound)
+            # Bind the advice to the same actor as the follow-up lookup.
+            # The account stays verbatim. Give the generator a separate,
+            # grounded action in reply coordinates when it is unambiguous.
+            if maker == 'sender' and len(sources) == 1 and sources[0].predicate:
+                who, action = sources[0].in_reply(english)
+                parts.append(('Noise source: ' if english else 'Fonte del rumore: ') +
+                             ' '.join((who, action)).rstrip('.') + '.')
+            if maker == 'sender':
+                prompt = ('The user controls the noise. Recommend pausing their activity now.'
+                          if english else 'Il rumore dipende da chi ti parla. Consigliagli di interrompere subito la propria attività.')
+            elif maker:
+                # The person who needs quiet and the person able to provide it
+                # may differ. Keep the resolved actor in the evidence channel.
+                if len(sources) == 1 and maker != 'other':
+                    who, _ = sources[0].in_reply(english)
+                    parts.append(('Noise source: ' if english else 'Fonte del rumore: ') + who)
+                prompt = ('Suggest how to ask the person making noise to pause so I have quiet now.'
+                          if english else 'Suggeriscimi come chiedere a chi fa rumore una pausa per avere silenzio subito.')
+            else:
+                prompt = ('How can I reduce the disturbance right away?' if english else
+                          'Suggerisci un modo per allontanarsi dal rumore e svolgere l’attività in tempo.')
+        prompt += (' Give one practical suggestion in English.'
+                   if english else ' Dai una sola indicazione pratica in italiano.')
+    elif (short_exchange(act, request) and not allocations and not view.quoted
+          and act in ('story', 'contrast', 'tone', 'positive_outcome', 'anecdote')):
+        if (act == 'story' and not actor_pair(request) and not attribution(request)
+                and language in ('it', 'en', None)):
+            prompt = ('Comment on one concrete detail of the user’s experience in English.'
+                      if english else 'Commenta un dettaglio concreto dell’esperienza di chi scrive in italiano.')
+        if projected_report:
+            # The evidence describes the human, not the listener or another
+            # participant. Do not prescribe a reply or store the transformed text.
+            prompt = ('Respond to the user in English. Address them directly as you. Keep the facts unchanged.'
+                      if english else 'Rispondi alla persona che ti parla. Dalle del tu e mantieni i dati esatti.')
+        if act == 'anecdote' and language in ('it','en',None):
+            prompt = ('Share the joke with the person who experienced it.' if english else
+                      'Stai allo scherzo con chi ha vissuto la scena, senza inventare il seguito.')
+            if request in parts and direct_report(request):
+                parts[parts.index(request)] = addressed(request, english)
+        if projected_report and re.search(r'\d', request):
+            prompt = ('Summarize the reported details in second person. Preserve each amount.' if english else
+                      'Riepiloga i dati in seconda persona mantenendo le quantità esatte.')
+        if adverse:
+            if facts and _ADDITIVE_ADVERSE.search(request):
+                # The earlier event disambiguates tone. It is not a request
+                # to retell the story or to apply its verb to the new object.
+                prompt = ('Sympathize with me about the latest setback only. I am being sarcastic.'
+                          if english else 'È ironia. Mostrami comprensione solo per l’ultimo contrattempo.')
+            else:
+                prompt = ('Talk to me as a friend about what went wrong. Keep the facts intact.'
+                          if english else 'Sto usando l’ironia per sfogarmi. Rispondimi da amico su ciò che è andato storto, senza inventare dettagli.')
+        elif favorable:
+            # Positive feedback can itself be the whole incoming turn.
+            # Ground the reply in the outcome rather than echoing the praise.
+            prompt = ('Respond warmly to a specific detail of the good news in your own words.'
+                      if english else 'Reagisci con calore a un dettaglio concreto della buona notizia, con parole tue.')
+        elif act == 'tone':
+            prompt = ('Join in the joke about the situation.' if english else
+                      'Stai allo scherzo sulla situazione descritta.')
+        if language in ('it', 'en', None):
+            prompt += (' Reply naturally in English, in one sentence.' if english else
+                       ' Rispondi con una frase naturale in italiano.')
+    if (favorable and not facts and not view.quoted and not view.candidates
+            and language in ('it', 'en', None) and not actor_pair(request) and not attribution(request)):
+        # Keep the reporting coordinates of quoted evidence and old events.
+        # For a fresh, personal success present the fact to the model from
+        # its listener's viewpoint, without changing the remembered message.
+        if request in parts and (target := addressed(request, english)) != request:
+            parts[parts.index(request)] = target
     if view.quoted and act=='reference' and request not in parts and not any('quote' in note for note in notes):
         parts.append(request)
     if (view.quoted or allocations) and act == 'reference' and _QUESTION.search(request) and len(parts)>1:
@@ -659,34 +950,43 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
 
 # Separate the real outcome from the speaker's evaluation. A resolved
 # obstacle and a current obstacle can have the same nouns and closing.
+_STATE_CHANGE = re.compile(
+    r"\b(?:(?:ha|hanno) (?:smesso|cessato) di |(?:ha|hanno) (?:ripreso|ricominciato) a |"
+    r"(?:si è rimess[oa]|si sono rimess[ei]) a |(?:started|stopped) (?:working|responding)\b|"
+    r"finally works\b)", re.I)
 _NEGATIVE_RESULT = re.compile(
-    r"\b(?:ho perso|sprecato|smarrit[oa]|distrutt[oa]|guast[oa]|in ritardo|rifiutat[ao]|"
+    r"\b(?:perd(?:e|ono) (?:acqua|(?:proprio )?(?:su|sul|sui|sull[aoe]|sugli|sopra))|"
+    r"(?:è|sono) (?:bucat[oaie]|crepat[oaie]|danneggiat[oaie])|"
+    r"(?:is|are|started|keeps?) (?:leaking|cracked|damaged)|sprang a leak)\b|"
+    r"\b(?:annullat[oaie]|ho perso|sprecato|smarrit[oa]|distrutt[oa]|guast[oa]|in ritardo|rifiutat[ao]|"
     r"chius[oa] (?:in anticipo|proprio|appena)|inutil\w+|in fila|in coda|"
     r"si (?:è |sono )?(?:fermat\w+|spaccat\w+|blocc\w+)|saltat[oa]|"
-    r"in ritardo|(?:è |sono )?(?:arrivat[oi] |partit[oi] )?con .{1,34} di ritardo|in panne|ho aspettato|ho mancato|(?:perso|mancato) l[’']|"
-    r"broke|crashed|got stuck|missed|lost|delayed|too late|out of order|let me down)\b",re.I)
+    r"(?:è |sono )?(?:arrivat[oi] |partit[oi] )?con .{1,34} di ritardo|in panne|ho aspettato|ho mancato|(?:perso|mancato) l[’']|"
+    r"(?:smesso|cessato) di (?:funzionare|andare|rispondere|avviarsi)|ha ceduto|"
+    r"broke|stopped (?:working|responding)|crashed|got stuck|missed|lost|delayed|too late|out of order|let me down)\b",re.I)
 _RESOLUTION = re.compile(
     r"\b(?:evitat[oa]|in orario|in tempo|risolt[oa]|riparat[oaie]|sistemato|salvat[oaie]|"
-    r"puntual[ei]|evitato|subito dopo|finalmente (?:ce l|sto bene)|ritrovat[oaie]|"
+    r"puntual[ei]|subito dopo|finalmente (?:ce l|sto bene)|ritrovat[oaie]|"
     r"sono riuscit[oa]|è andat[oa] bene|esattamente (?:quando|come)|"
-    r"recovered|made it|saved|on time|fixed|finally works|avoided|just in time)\b",re.I)
+    r"(?:ripreso|ricominciato|rimess[oa]) a (?:funzionare|andare|rispondere|avviarsi)|"
+    r"recovered|started (?:working|responding)|made it|saved|on time|fixed|finally works|avoided|just in time)\b",re.I)
 _BLOCKED_OUTCOME = re.compile(
     r"\b(?:non (?:è|sono|ha|ho|si è|hanno)|mai|non ancora|never|not|isn[’']t|wasn[’']t)"
     r"(?:\s+\w+){0,2}\s*$",re.I)
 _ACCENT = re.compile(
     r"(?:^|[.!;,?…]\s*)(?:che (?:tempismo|puntualità|fortuna|bravura|organizzazione|efficienza|servizio|genio|successo|rapidità)|"
     r"(?:just |so )?(?:perfect|great|brilliant|wonderful|lovely|fantastic|amazing|awesome)|"
-    r"un (?:vero )?genio|benissimo|magnific[oa]|spettacol(?:o|are)|che bell[oa]|impeccabile|"
+    r"un (?:vero )?genio|benissimo|ottim[oa]|perfett[oa]|splendid[oa]|fantastic[oa]|magnific[oa]|spettacol(?:o|are)|che bell[oa]|impeccabile|"
     r"come sempre|una (?:vera )?meraviglia|una favola|eccellente|adorabile|"
     r"(?:yeah,? )?right|excellent|awesome|what (?:a|an) (?:treat|joy|success|genius))\s*[.!…]*$",re.I)
 _OBSTACLE = re.compile(
-    r"\b(?:rumore|musica|volume|baccano|trapano|loud|noise|music|noise|shouting|"
+    r"\b(?:rumore|musica|volume|baccano|trapano|loud|noise|music|shouting|"
     r"pages?|pagin\w*|fogl\w*|macch\w*|cart\w*|batter\w*|bigliett\w*|fermo|blocc\w*)\b",re.I)
 _IMMINENT = re.compile(
     r"\b(?:tra|fra|entro|within|in|before|mancano|ho solo|restano|mi restano)\s+"
     r"(?:(?:una?|due|pochi|qualche|\d+|[a-z]+)\s+)?(?:minut\w*|or[ae]|hours?|second\w*|mezz[’']ora)\b",re.I)
 _GOAL = re.compile(
-    r"\b(?:devo|dovrò|bisogno|serve|vorrei|colloquio|registr\w+|scrivere|parlare|presentazion\w*|"
+    r"\b(?:devo|dovrò|deve|devi|bisogno|serve|vorrei|colloquio|incidere|registr\w+|scrivere|parlare|presentazion\w*|"
     r"concentr\w+|studiare|interview|meeting|need|trying|record|focus|study)\b",re.I)
 
 
@@ -696,7 +996,7 @@ def _outcome(event):
     bad = list(_NEGATIVE_EVENT.finditer(event)) + list(_NEGATIVE_RESULT.finditer(event))
     good = [item for item in good if not _BLOCKED_OUTCOME.search(event[max(0,item.start()-25):item.start()])]
     bad = [item for item in bad if not re.search(
-        r"\b(?:non|evitato di|senza|didn't|never|did not)\s+(?:ho |have )?$",
+        r"\b(?:non|evitato di|senza|didn't|never|did not)\s+(?:(?:ho|ha|hanno|hai|abbiamo|avete|have|has) )?$",
         event[max(0,item.start()-25):item.start()], re.I)]
     if not good and not bad:
         return 0
@@ -705,7 +1005,7 @@ def _outcome(event):
     return -1
 
 
-_NOISE_SOURCE = re.compile(r'\b(?:rumore|volume|musica|baccano|trapano|noise|music|loud|drilling|bruit|ruido)\b',re.I)
+_NOISE_SOURCE = re.compile(r'\b(?:rumore|volume|musica|baccano|trapano|televisione|tv|tagliando l[’\x27]erba|noise|music|loud|drilling|bruit|ruido)\b',re.I)
 
 
 _LOW_CHARGE = re.compile(
@@ -722,8 +1022,22 @@ def _low_power_task(text):
 
 
 def _conflict(text):
+    if _RESOLVED.search(text):
+        return False
     return bool(_low_power_task(text) or _PRACTICAL_CONFLICT.search(text) or
-                (_OBSTACLE.search(text) and _IMMINENT.search(text) and _GOAL.search(text)))
+                ((_OBSTACLE.search(text) or _NOISE_SOURCE.search(text)) and _IMMINENT.search(text) and _GOAL.search(text)))
+
+
+# Initial praise plus an explicitly adverse consequence may refer back
+# to an unresolved conflict even when the final clause contains no praise.
+_PRAISE_LEAD = re.compile(
+    r"^(?:eccellente|brillante|fantastic[oa]|ottim[oa]|perfett[oa]|magnific[oa]|grande|splendid[oa]|"
+    r"brilliant|fantastic|lovely|perfect|great)[,!:…]\s*(?:così|almeno|ora|adesso|"
+    r"cosi|in questo modo|now|at least|so|this way)\b",re.I)
+
+
+_OPEN_PRAISE = re.compile(
+    r"^(?:fantastic[oa]|ottim[oa]|perfett[oa]|splendid[oa]|brilliant|fantastic|lovely|perfect|great)[,!:…]\s+", re.I)
 
 
 def _appraisal(text):
@@ -742,6 +1056,8 @@ class ConversationThread:
     practical_subject: str = ''
     previous_reaction: str = ''
     practical_object: str = ''
+    transfer: tuple = ()
+    situation: dialogue_situation.Situation | dialogue_situation.IntentQuestion | None = None
 
     @classmethod
     def read(cls, message, history):
@@ -761,21 +1077,47 @@ class ConversationThread:
                     break
         if _SIGNED_REQUEST.match(text) or topic:
             return cls(topic=topic, prior_question=prior_question, language=language)
+        if text == message.strip() and transfer_roles.is_statement(text):
+            prior = (row.content.strip() for row in history[-24:] if row.role == 'user')
+            state = transfer_roles.parse([*prior, text])
+            if state and transfer_roles.unambiguous(state):
+                return cls(cue='revision' if _AMEND.search(text) else 'story',
+                           transfer=(state, 'final' if state.final else 'initial'))
+        if newest_users and text == message.strip() and text.endswith('?'):
+            transfer = transfer_roles.identify(text, (row.content.strip() for row in history[-24:]
+                                                     if row.role == 'user'))
+            if transfer:
+                return cls(cue='reference', transfer=transfer)
         additive = bool(_ADDITIVE_ADVERSE.search(text))
         appraisal = _appraisal(text)
+        if (not appraisal and not additive and not _QUESTION.search(text)
+                and (lead := _OPEN_PRAISE.match(text)) and direct_report(message)):
+            result = _outcome(text[lead.end():])
+            if result < 0 and not _RELIEF.search(text):
+                return cls(cue='contrast')
+            if result > 0:
+                return cls(cue='positive_outcome', owns_event=reported_event(text))
+        if (not appraisal and not additive and newest_users and len(text.split()) <= 18
+                and not _QUESTION.search(text) and _PRAISE_LEAD.match(text)
+                and _conflict(_LITERAL.sub(' ', newest_users[0]))
+                and not _RESOLVED.search(text) and _outcome(text) <= 0):
+            return cls(cue='contrast', incident=_span(newest_users[0], _words(newest_users[0])),
+                       previous_reaction=previous_reply)
         if appraisal or additive:
             outcome = _outcome(text[:appraisal.start()] if appraisal else text)
             adverse = outcome < 0 and not _RELIEF.search(text)
-            if outcome > 0 and not additive and not _QUESTION.search(text+previous_reply) and reported_event(text):
+            if (outcome > 0 and not additive and not _QUESTION.search(text + previous_reply)
+                    and (reported_event(text) or _PERSONAL.search(text))):
                 return cls(cue='positive_outcome', owns_event=True)
             if not additive and adverse:
                 return cls(cue='contrast')
             if (len(text.split()) <= 5 or additive) and not _QUESTION.search(text):
                 prior = newest_users[0] if newest_users else ''
                 prior_visible = _LITERAL.sub(' ', prior)
-                if (_outcome(prior_visible)<0 or _conflict(prior_visible)) and not _RELIEF.search(prior_visible):
+                prior_outcome = _outcome(prior_visible)
+                if (prior_outcome<0 or _conflict(prior_visible)) and not _RELIEF.search(prior_visible):
                     return cls(cue='contrast', incident=_span(prior, _words(prior)), previous_reaction=previous_reply)
-                if _outcome(prior_visible) > 0 and not additive:
+                if prior_outcome > 0 and not additive:
                     return cls(cue='positive_outcome', incident=_span(prior, _words(prior)))
             if (not adverse and not additive and reported_event(text) and not _QUESTION.search(previous_reply)
                     and not _QUESTION.search(text)):
@@ -788,6 +1130,11 @@ class ConversationThread:
         if (len(text) <= 360 and reported_event(text) and not _QUESTION.search(previous_reply)
                 and re.search(r"\b(?:vabb[eè]|va be[nh][eè]|oh well|ni modo|enfin bref)[.!…\s]*$", text, re.I)):
             return cls(cue='anecdote', owns_event=True)
+        if text == message.strip() and not _TASK_VERB.search(text) and not _EXTENDED_TASK.search(text):
+            situation = dialogue_situation.interpret(text, history)
+            if situation:
+                return cls(cue=situation.focus, situation=situation,
+                           language='en' if situation.english else 'it')
         return cls(owns_event=reported_event(text))
 
     @property

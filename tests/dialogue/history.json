@@ -1,0 +1,918 @@
+{
+  "ironia-it": [
+    [
+      "ironia-it",
+      "Il treno è stato soppresso e ho perso anche l’ultimo autobus. Che fortuna."
+    ],
+    [
+      "eco-it",
+      "Già, mi mancava solo la pioggia."
+    ]
+  ],
+  "ironia-en": [
+    [
+      "ironia-en",
+      "The printer jammed again and I missed the deadline. Just perfect."
+    ]
+  ],
+  "letterale": [
+    [
+      "letterale",
+      "Il treno è arrivato in orario e ho preso anche l’ultimo autobus. Che fortuna."
+    ]
+  ],
+  "sottinteso": [
+    [
+      "finestra",
+      "Si è alzato il vento e la finestra è ancora spalancata."
+    ]
+  ],
+  "sottinteso-en": [
+    [
+      "volume",
+      "That music is pretty loud. I’m trying to concentrate."
+    ]
+  ],
+  "filo": [
+    [
+      "filo-colla",
+      "Riprendiamo il plastico del faro. Quale colla dovevo prendere?"
+    ],
+    [
+      "filo-elisa",
+      "Torniamo alla gita a Ferrara. Dove devo incontrare Elisa?"
+    ],
+    [
+      "filo-pronome",
+      "E in caso di pioggia?"
+    ]
+  ],
+  "filo-profondo": [
+    [
+      "deep-colla",
+      "Riprendiamo il plastico del faro. Quale colla dovevo prendere?"
+    ],
+    [
+      "deep-pioggia",
+      "Torniamo alla gita a Ferrara. Dove devo incontrare Elisa?"
+    ],
+    [
+      "deep-pronome",
+      "E in caso di pioggia?"
+    ]
+  ],
+  "stile": [
+    [
+      "pantofole",
+      "Sono uscito di casa con le pantofole, me ne sono accorto sul tram. Vabbè."
+    ]
+  ],
+  "correzioni": [
+    [
+      "bozza",
+      "Aiutami a scrivere a un amico: arrivo dieci minuti dopo, senza fare un dramma."
+    ],
+    [
+      "ritardo",
+      "Anzi, saranno venti. E falla ancora più breve."
+    ]
+  ],
+  "libera": [
+    [
+      "evento",
+      "Ho cambiato casa ieri. Apro il primo scatolone, quello con scritto urgente, ed è pieno di cappelli di carnevale."
+    ],
+    [
+      "sarcasmo",
+      "Direi che come organizzatore di traslochi sono imbattibile."
+    ],
+    [
+      "correzione",
+      "Mi correggo, la scatola era di Fabio. Io avevo segnato urgente quella con le tazze."
+    ],
+    [
+      "richiamo",
+      "Di chi era allora quella con i cappelli?"
+    ],
+    [
+      "naturale",
+      "Ok, adesso rispondimi come se fossimo amici. Tu da quale partiresti, visto che tra poco arriva qualcuno a prendere un caffè?"
+    ]
+  ],
+  "inglese": [
+    [
+      "implicita",
+      "My phone has 2% battery and my train ticket is on it. My charger is at home."
+    ],
+    [
+      "rettifica",
+      "Actually my paper ticket is in my bag. What should I do first?"
+    ]
+  ],
+  "critica": [
+    [
+      "racconto",
+      "Il corriere ha lasciato il pacco sotto la pioggia. Adesso anche i libri sono bagnati."
+    ],
+    [
+      "ironia-seguito",
+      "Un servizio da cinque stelle, direi."
+    ],
+    [
+      "sottinteso-seguito",
+      "Ho la presentazione fra mezz’ora e le pagine sono ancora tutte attaccate."
+    ]
+  ],
+  "rettifiche": [
+    [
+      "partenza",
+      "Sabato preparo la cena per Ilaria. Sandro porta il dolce, io porto le bevande."
+    ],
+    [
+      "scambio",
+      "Anzi, il dolce lo porto io e Sandro si occupa delle bevande."
+    ],
+    [
+      "pronome",
+      "E lui cosa deve portare allora?"
+    ],
+    [
+      "elisione",
+      "E il dolce?"
+    ]
+  ],
+  "rumore": [
+    [
+      "allusione",
+      "Il mio coinquilino sta guardando la TV a tutto volume. Tra dieci minuti ho un colloquio in video."
+    ],
+    [
+      "battuta",
+      "Fantastico, così il selezionatore sente anche il telegiornale."
+    ]
+  ],
+  "prezzi": [
+    [
+      "costo",
+      "Ho ordinato il vaso in ceramica per 18,50 euro e quello in vetro per 15 euro."
+    ],
+    [
+      "rettifica",
+      "Mi correggo: quello in vetro viene 13,90, il resto è giusto."
+    ],
+    [
+      "quale",
+      "Quanto mi costa quello in vetro adesso?"
+    ]
+  ],
+  "scena": [
+    [
+      "origine",
+      "Per la festa Nadia compra i bicchieri e io porto i tovaglioli."
+    ],
+    [
+      "cambio",
+      "Mi correggo: i bicchieri li compro io e Nadia porta i tovaglioli."
+    ],
+    [
+      "lei",
+      "E lei?"
+    ],
+    [
+      "oggetto",
+      "E i bicchieri?"
+    ],
+    [
+      "io",
+      "Io invece di cosa devo occuparmi?"
+    ]
+  ],
+  "riporto": [
+    [
+      "voce",
+      "Marta mi ha scritto: «Io porto le chiavi e tu prendi lo zaino»."
+    ],
+    [
+      "chiavi",
+      "Chi porta le chiavi?"
+    ],
+    [
+      "zaino",
+      "E chi prende lo zaino?"
+    ]
+  ],
+  "ambigua": [
+    [
+      "doppia",
+      "Anna e Giulia hanno due proposte diverse per la festa."
+    ],
+    [
+      "dubbio",
+      "Lei cosa propone?"
+    ]
+  ],
+  "contrasto-nuovo": [
+    [
+      "guasto",
+      "Si è rotto il frigo e ho perso tutta la spesa. Splendido."
+    ],
+    [
+      "eco",
+      "Ci mancava solo la visita di stasera."
+    ]
+  ],
+  "sollievo-nuovo": [
+    [
+      "sincero",
+      "Per fortuna hanno riparato il frigo e ho salvato tutta la spesa. Splendido."
+    ]
+  ],
+  "indiretta-nuova": [
+    [
+      "scopo",
+      "I vicini stanno facendo un gran rumore. Fra cinque minuti devo registrare un messaggio vocale."
+    ]
+  ],
+  "altro-inglese": [
+    [
+      "swap-en-a",
+      "Leo will bring the plates and I will bring the glasses."
+    ],
+    [
+      "swap-en-b",
+      "Actually, I will bring the plates and Leo will bring the glasses."
+    ],
+    [
+      "swap-en-c",
+      "What about him?"
+    ],
+    [
+      "swap-en-d",
+      "And the plates?"
+    ]
+  ],
+  "new-switch": [
+    [
+      "one",
+      "Io prenoto il campo e Omar prepara le maglie."
+    ],
+    [
+      "change",
+      "Anzi, io preparo le maglie e Omar prenota il campo."
+    ],
+    [
+      "self",
+      "E io?"
+    ],
+    [
+      "other",
+      "E lui?"
+    ],
+    [
+      "slot",
+      "Chi prenota il campo?"
+    ]
+  ],
+  "new-omitted": [
+    [
+      "a",
+      "Prendo il microfono e Serena porta i cavi."
+    ],
+    [
+      "b",
+      "Chi prende il microfono?"
+    ],
+    [
+      "c",
+      "E lei?"
+    ]
+  ],
+  "new-reported": [
+    [
+      "a",
+      "Irene mi dice: «Io preparo il pranzo e tu porti il pane»."
+    ],
+    [
+      "b",
+      "Chi prepara il pranzo?"
+    ],
+    [
+      "c",
+      "E il pane chi lo porta?"
+    ]
+  ],
+  "new-receiver": [
+    [
+      "a",
+      "Lucia ha detto a Pietro: «Io pago il taxi e tu compri i biglietti»."
+    ],
+    [
+      "b",
+      "Chi compra i biglietti?"
+    ],
+    [
+      "c",
+      "E chi paga il taxi?"
+    ]
+  ],
+  "new-unknown": [
+    [
+      "a",
+      "Giorgio ha detto: «Io compro le matite e tu prendi i fogli»."
+    ],
+    [
+      "b",
+      "Chi prende i fogli?"
+    ]
+  ],
+  "new-english": [
+    [
+      "a",
+      "Denise told me: “I will buy the maps and you will pack the tent.”"
+    ],
+    [
+      "b",
+      "Who will buy the maps?"
+    ],
+    [
+      "c",
+      "Who will pack the tent?"
+    ]
+  ],
+  "new-pivot": [
+    [
+      "a",
+      "Laura prenota il tavolo e io chiamo il taxi."
+    ],
+    [
+      "b",
+      "Ci siamo scambiati i compiti."
+    ],
+    [
+      "c",
+      "E adesso chi chiama il taxi?"
+    ]
+  ],
+  "new-coordinated": [
+    [
+      "a",
+      "Clara e Paola hanno scritto due relazioni diverse."
+    ],
+    [
+      "b",
+      "Lei di cosa ha scritto?"
+    ]
+  ],
+  "new-awkward": [
+    [
+      "a",
+      "Ho fatto due ore di fila e lo sportello ha chiuso proprio al mio turno. Magnifico."
+    ],
+    [
+      "b",
+      "Già, tempo ben speso."
+    ]
+  ],
+  "new-reversal": [
+    [
+      "a",
+      "Ho evitato due ore di fila e sono entrato subito. Magnifico."
+    ]
+  ],
+  "new-late": [
+    [
+      "a",
+      "La consegna è in ritardo di tre settimane."
+    ],
+    [
+      "b",
+      "Che puntualità!"
+    ]
+  ],
+  "new-on-time": [
+    [
+      "a",
+      "Il tecnico è arrivato esattamente quando aveva promesso."
+    ],
+    [
+      "b",
+      "Che puntualità!"
+    ]
+  ],
+  "new-sincere": [
+    [
+      "a",
+      "They recovered my files and I finished on time. Just perfect."
+    ]
+  ],
+  "new-jam": [
+    [
+      "a",
+      "The lift broke and I missed my appointment. Just perfect."
+    ]
+  ],
+  "new-draft": [
+    [
+      "a",
+      "Qui si gela e la porta del balcone è aperta."
+    ]
+  ],
+  "new-pressure": [
+    [
+      "a",
+      "Il trapano del vicino va a tutto volume. Tra tre minuti devo registrare un provino."
+    ]
+  ],
+  "new-goal": [
+    [
+      "a",
+      "Mi serve la carta di imbarco sul cellulare. Ho la batteria al 3% e ho lasciato il cavo in albergo."
+    ]
+  ],
+  "new-resolution": [
+    [
+      "a",
+      "Adesso la finestra è chiusa e finalmente sto bene."
+    ]
+  ],
+  "new-literal": [
+    [
+      "a",
+      "Traduci in inglese senza commenti: «Io prenoto la camera e tu paghi il taxi»."
+    ]
+  ],
+  "new-negation": [
+    [
+      "a",
+      "Il biglietto non lo compro io, lo compra Viola."
+    ],
+    [
+      "b",
+      "Chi compra il biglietto?"
+    ]
+  ],
+  "voci-interruzione": [
+    [
+      "interruzione1",
+      "Il vicino sta usando il trapano. Io devo registrare un provino fra tre minuti."
+    ],
+    [
+      "interruzione2",
+      "Chi sta facendo rumore?"
+    ],
+    [
+      "interruzione3",
+      "Chi deve registrare?"
+    ]
+  ],
+  "voci-interruzione-inversa": [
+    [
+      "interruzione-inversa1",
+      "Sto usando il trapano. Il mio vicino deve registrare un provino fra tre minuti."
+    ],
+    [
+      "interruzione-inversa2",
+      "Chi sta facendo rumore?"
+    ],
+    [
+      "interruzione-inversa3",
+      "Chi deve registrare?"
+    ]
+  ],
+  "voci-citazione-diretta": [
+    [
+      "citazione-diretta1",
+      "Linda mi ha detto: «Io porto la torta e tu prepari i fiori»."
+    ],
+    [
+      "citazione-diretta2",
+      "Chi prepara i fiori?"
+    ],
+    [
+      "citazione-diretta3",
+      "E la torta?"
+    ]
+  ],
+  "voci-citazione-terzi": [
+    [
+      "citazione-terzi1",
+      "Linda ha detto a Giulio: «Io porto la torta e tu prepari i fiori»."
+    ],
+    [
+      "citazione-terzi2",
+      "Chi prepara i fiori?"
+    ],
+    [
+      "citazione-terzi3",
+      "E la torta?"
+    ]
+  ],
+  "voci-rettifica-io": [
+    [
+      "rettifica-io1",
+      "Luca porta gli inviti e io compro le buste."
+    ],
+    [
+      "rettifica-io2",
+      "Anzi, io porto gli inviti e Luca compra le buste."
+    ],
+    [
+      "rettifica-io3",
+      "E io?"
+    ],
+    [
+      "rettifica-io4",
+      "E lui?"
+    ]
+  ],
+  "voci-tempo-letterale": [
+    [
+      "tempo-letterale1",
+      "Il tram è arrivato esattamente quando era previsto. Che tempismo!"
+    ]
+  ],
+  "voci-tempo-ironico": [
+    [
+      "tempo-ironico1",
+      "Il tram è arrivato in ritardo e ho perso il colloquio. Che tempismo!"
+    ]
+  ],
+  "voci-tempo-eco": [
+    [
+      "tempo-eco1",
+      "Il volo è partito con due ore di ritardo."
+    ],
+    [
+      "tempo-eco2",
+      "Che puntualità!"
+    ]
+  ],
+  "voci-tempo-eco-sincero": [
+    [
+      "tempo-eco-sincero1",
+      "Il volo è partito in orario."
+    ],
+    [
+      "tempo-eco-sincero2",
+      "Che puntualità!"
+    ]
+  ],
+  "voci-scadenza-en": [
+    [
+      "scadenza-en1",
+      "My laptop crashed and I lost the entire report. Fantastic."
+    ]
+  ],
+  "voci-sollievo-en": [
+    [
+      "sollievo-en1",
+      "They recovered the entire report just in time. Fantastic."
+    ]
+  ],
+  "voci-implicito-aria": [
+    [
+      "implicito-aria1",
+      "Sento freddo e la finestra è rimasta aperta."
+    ]
+  ],
+  "voci-implicito-cuffie": [
+    [
+      "implicito-cuffie1",
+      "Mio fratello ha la musica a tutto volume. Tra cinque minuti devo registrare la mia voce."
+    ]
+  ],
+  "voci-implicito-tempo": [
+    [
+      "implicito-tempo1",
+      "Ho un colloquio tra cinque minuti. Il vicino ha la musica a tutto volume."
+    ]
+  ],
+  "voci-implicito-riserva": [
+    [
+      "implicito-riserva1",
+      "Mi serve il biglietto sul telefono. Batteria al 4%, caricabatterie in ufficio."
+    ]
+  ],
+  "voci-implicito-risolto": [
+    [
+      "implicito-risolto1",
+      "Ho chiuso la finestra e finalmente non ho più freddo."
+    ]
+  ],
+  "voci-ruoli-en": [
+    [
+      "ruoli-en1",
+      "I will bring the envelopes and Nora will bring the invitations."
+    ],
+    [
+      "ruoli-en2",
+      "Actually, Nora will bring the envelopes and I will bring the invitations."
+    ],
+    [
+      "ruoli-en3",
+      "What about me?"
+    ],
+    [
+      "ruoli-en4",
+      "Who will bring the envelopes?"
+    ]
+  ],
+  "voci-terzo": [
+    [
+      "terzo1",
+      "Michele usa il trapano e Viola registra la voce."
+    ],
+    [
+      "terzo2",
+      "Chi usa il trapano?"
+    ],
+    [
+      "terzo3",
+      "E lei?"
+    ]
+  ],
+  "voci-ambiguita": [
+    [
+      "ambiguita1",
+      "Franca e Roberta hanno due programmi diversi."
+    ],
+    [
+      "ambiguita2",
+      "Lei cosa farà?"
+    ]
+  ],
+  "voci-discorso": [
+    [
+      "discorso1",
+      "Sergio ha detto: «Io preparo il caffè e tu porti le tazze»."
+    ],
+    [
+      "discorso2",
+      "Chi porta le tazze?"
+    ]
+  ],
+  "nuova-01": [
+    [
+      "nuova-01-1",
+      "In cortile stanno tagliando l’erba. Devo incidere un messaggio per un cliente tra due minuti."
+    ],
+    [
+      "nuova-01-2",
+      "Chi sta facendo rumore?"
+    ],
+    [
+      "nuova-01-3",
+      "E chi deve registrare?"
+    ]
+  ],
+  "nuova-02": [
+    [
+      "nuova-02-1",
+      "Sto usando il trapano e fra due minuti la mia vicina deve registrare la voce."
+    ],
+    [
+      "nuova-02-2",
+      "Chi sta facendo rumore?"
+    ],
+    [
+      "nuova-02-3",
+      "Chi deve registrare?"
+    ]
+  ],
+  "nuova-03": [
+    [
+      "nuova-03-1",
+      "Ho la musica a palla. Mia sorella deve studiare per l’esame di domani."
+    ],
+    [
+      "nuova-03-2",
+      "Quale dei due può abbassare il volume?"
+    ]
+  ],
+  "nuova-04": [
+    [
+      "nuova-04-1",
+      "Sto facendo una videochiamata fra cinque minuti e mio padre ascolta la radio a tutto volume."
+    ],
+    [
+      "nuova-04-2",
+      "Ha già spento la radio, ora si sente bene."
+    ]
+  ],
+  "nuova-05": [
+    [
+      "nuova-05-1",
+      "È entrata aria fredda dalla porta aperta e qui si gela."
+    ],
+    [
+      "nuova-05-2",
+      "L’ho chiusa, adesso si sta bene."
+    ]
+  ],
+  "nuova-06": [
+    [
+      "nuova-06-1",
+      "Fra due minuti devo parlare al microfono, la TV del vicino è ancora a tutto volume."
+    ]
+  ],
+  "nuova-07": [
+    [
+      "nuova-07-1",
+      "I have a meeting in five minutes. My brother is playing loud music."
+    ],
+    [
+      "nuova-07-2",
+      "Who needs quiet here?"
+    ]
+  ],
+  "nuova-08": [
+    [
+      "nuova-08-1",
+      "I’m playing loud music. My roommate has to record a demo in five minutes."
+    ],
+    [
+      "nuova-08-2",
+      "Who is making the noise?"
+    ]
+  ],
+  "nuova-09": [
+    [
+      "nuova-09-1",
+      "Ho aspettato tutta la mattina e mi hanno annullato la visita. Ottimo."
+    ],
+    [
+      "nuova-09-2",
+      "Già, mi mancava solo l’autobus in ritardo."
+    ]
+  ],
+  "nuova-10": [
+    [
+      "nuova-10-1",
+      "Mi hanno anticipato la visita e ho evitato la fila. Ottimo."
+    ]
+  ],
+  "nuova-11": [
+    [
+      "nuova-11-1",
+      "La stampante ha smesso di funzionare durante la consegna."
+    ],
+    [
+      "nuova-11-2",
+      "Che fortuna!"
+    ]
+  ],
+  "nuova-12": [
+    [
+      "nuova-12-1",
+      "La stampante si è rimessa a funzionare e ho consegnato in tempo."
+    ],
+    [
+      "nuova-12-2",
+      "Che fortuna!"
+    ]
+  ],
+  "nuova-13": [
+    [
+      "nuova-13-1",
+      "I missed my train because the bus broke down. Perfect timing."
+    ]
+  ],
+  "nuova-14": [
+    [
+      "nuova-14-1",
+      "The bus arrived early and I made the train. Perfect timing."
+    ]
+  ],
+  "nuova-15": [
+    [
+      "nuova-15-1",
+      "L’abbonamento non lo pago io, lo paga Elena."
+    ],
+    [
+      "nuova-15-2",
+      "Chi paga l’abbonamento?"
+    ]
+  ],
+  "nuova-16": [
+    [
+      "nuova-16-1",
+      "Lara mi scrive: «Io porto la frutta e tu prepari il pane»."
+    ],
+    [
+      "nuova-16-2",
+      "Chi prepara il pane?"
+    ]
+  ],
+  "nuova-17": [
+    [
+      "nuova-17-1",
+      "Lara scrive a Cesare: «Io porto la frutta e tu prepari il pane»."
+    ],
+    [
+      "nuova-17-2",
+      "Chi prepara il pane?"
+    ]
+  ],
+  "nuova-18": [
+    [
+      "nuova-18-1",
+      "Io porto la carta e Bruno prepara le matite."
+    ],
+    [
+      "nuova-18-2",
+      "Anzi, io preparo le matite e Bruno porta la carta."
+    ],
+    [
+      "nuova-18-3",
+      "E lui?"
+    ],
+    [
+      "nuova-18-4",
+      "E la carta?"
+    ]
+  ],
+  "nuova-19": [
+    [
+      "nuova-19-1",
+      "Ho traslocato. Nello scatolone con scritto fragilissimo c’erano solo ciabatte di gomma."
+    ],
+    [
+      "nuova-19-2",
+      "E tu cosa ne pensi?"
+    ]
+  ],
+  "nuova-20": [
+    [
+      "nuova-20-1",
+      "Il pacco non è ancora arrivato dopo quindici giorni."
+    ],
+    [
+      "nuova-20-2",
+      "Preferirei una risposta secca. Mi conviene chiedere notizie?"
+    ]
+  ],
+  "nuova-21": [
+    [
+      "nuova-21-1",
+      "Mi piace il mare, ma oggi ho preferito la montagna."
+    ],
+    [
+      "nuova-21-2",
+      "E a me cosa piace?"
+    ]
+  ],
+  "nuova-22": [
+    [
+      "nuova-22-1",
+      "Scrivi a Gianni un messaggio in prima persona per dirgli che preferisco sabato."
+    ]
+  ],
+  "nuova-23": [
+    [
+      "nuova-23-1",
+      "Spiegami in almeno quattro passaggi come restaurare una cornice di legno, indicando tutti i materiali e gli errori comuni."
+    ]
+  ],
+  "nuova-24": [
+    [
+      "nuova-24-1",
+      "Riporta senza modifiche questa frase: «Io apro la porta e tu chiudi la finestra»."
+    ]
+  ],
+  "prestito": [
+    [
+      "prestito1",
+      "Ho prestato il trapano a Marco, ma sua sorella lo ha restituito a mio padre."
+    ],
+    [
+      "prestito2",
+      "Chi ha ricevuto il trapano alla fine?"
+    ],
+    [
+      "prestito3",
+      "E chi lo ha restituito?"
+    ]
+  ],
+  "apertura": [
+    [
+      "apertura1",
+      "Fantastico, ho perso il colloquio perché il treno era in ritardo."
+    ]
+  ],
+  "felice": [
+    [
+      "felice1",
+      "Fantastico, sono riuscita a prendere il treno in tempo."
+    ]
+  ],
+  "loan": [
+    [
+      "loan1",
+      "I lent my camera to Alice. Leo returned it to Sara."
+    ],
+    [
+      "loan2",
+      "Who has the camera now?"
+    ]
+  ]
+}

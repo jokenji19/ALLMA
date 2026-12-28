@@ -258,7 +258,9 @@ def test_a_personal_update_preserves_sender_scope_without_moving_user_text_into_
     note = "Ho comprato una lampada per il mio terrazzo."
     thread = ConversationThread.read(note, [])
     guide, data = focus_prompt(thread, "story", note, [], (), language="it")
-    assert note in data and "Hai comprato una lampada per il tuo terrazzo" in data
+    import json
+    assert json.loads(data) == "Hai comprato una lampada per il tuo terrazzo."
+    assert note not in data
     assert "terrazzo" not in guide
     assert "Hai comprato" not in guide
 
@@ -870,3 +872,271 @@ def test_a_record_after_a_valid_sentence_leaves_the_valid_sentence_alone():
     assert project_answer("La cena è alle otto.\n| data_dichiarazione: 2021-06-02", "Quando?").text == "La cena è alle otto."
     table = "| Evento | Luogo |\n| --- | --- |\n| Concerto | Napoli |"
     assert project_answer(table, "Mostra il programma").text == table
+
+
+@pytest.mark.parametrize("msg, actor_note", [
+    ("Il motore del cortile fa rumore. Fra sette minuti comincia il mio colloquio.", ""),
+    ("Mia sorella ha il volume alto e fra dieci minuti devo incidere una traccia.", "\nFonte del rumore: tua sorella"),
+    ("My roommate is playing loud music. I need to record vocals in six minutes.", "\nNoise source: your roommate"),
+])
+def test_one_live_obstacle_is_evidence_for_advice_and_not_a_request_to_draft(msg, actor_note):
+    from allma_model.utils.conversation_thread import short_exchange
+    thread = ConversationThread.read(msg, [])
+    act = chat_focus(thread, msg, [])
+    assert act == "need" and short_exchange(act, msg)
+    guide, data = focus_prompt(thread, act, msg, [], (), language="en" if "roommate" in msg else "it")
+    assert msg in data and msg not in guide
+    assert data == msg + actor_note
+    assert ("one" in guide or "una" in guide)
+    assert "messaggio" not in guide
+
+
+def test_a_current_disruption_only_carries_irony_from_the_last_user_turn():
+    problem = "La musica è altissima. Tra due minuti devo studiare."
+    aside = "Ottimo, almeno il professore potrà sentire tutto."
+    for prior, expected in [(problem, "contrast"), ("La musica è finita, finalmente silenzio.", ""),
+                            ("Oggi ho comprato una sedia.", "")]:
+        recent = [row(prior), row("Che inconveniente, tra poco devi studiare.", "assistant")]
+        thread = ConversationThread.read(aside, recent)
+        assert (chat_focus(thread, aside, recent) == "contrast") == bool(expected)
+    literal = "Mi hanno aiutato e ho evitato la fila. Ottimo."
+    assert ConversationThread.read(literal, []).cue == 'positive_outcome'
+
+
+def test_explicit_work_does_not_inherit_the_spontaneous_reply_boundary():
+    from allma_model.utils.conversation_thread import short_exchange
+    for task in ("Dammi due alternative.", "Descrivimi il procedimento dall'inizio alla fine.",
+                 "Write down six ways to make my voice clearer.", "Spiegami perché ci vuole tempo.",
+                 "Elenca tre esempi diversi.", "Puoi farlo in JSON?"):
+        assert not short_exchange("story", task)
+    assert not short_exchange("", "Cosa dovrei fare?")
+    assert not short_exchange("recall", "Come avevamo deciso di fare?")
+    assert not short_exchange("need", "Ho bisogno di silenzio. Cosa suggerisci?")
+
+
+def test_claim_attribution_requires_the_authors_actual_preference_in_a_draft():
+    from allma_model.core.autobiographical_identity import unsupported_personal_claim
+    request = "Scrivi un messaggio a Eva per dirle che preferisco martedì."
+    assert not unsupported_personal_claim("Ciao Eva, preferisco martedì!", request)
+    assert unsupported_personal_claim("Preferisco lunedì.", request)
+    assert unsupported_personal_claim("Preferisco martedì. Mi piace la birra.", request)
+    assert unsupported_personal_claim("Preferisco martedì.", "Luca scrive che preferisco martedì.")
+    assert unsupported_personal_claim("Preferisco martedì.", "ALLMA, preferisci martedì?")
+    assert unsupported_personal_claim("Preferisco martedì.", "Scrivi un messaggio per dirgli che non preferisco martedì.")
+
+
+def test_a_reaction_must_be_self_contained_and_must_preserve_contrast_and_negation():
+    from allma_model.utils.conversation_thread import independent_reaction
+    good = "Sarai davvero soddisfatta del tuo risultato."
+    aside = "Ho sempre amato le partite di calcio."
+    for text in [good + " " + aside, aside + " " + good]:
+        assert list(independent_reaction(text, "story")) == [good]
+        assert not list(independent_reaction(text, "reference"))
+    for text in (good+" "+aside[:-1], aside, aside+" Ma tu hai avuto più fortuna.",
+                 good+" Ho visto un film. "+aside, '"'+aside+'" '+good,
+                 "Ho sempre amato la musica. Anche tu dovresti fare così.",
+                 "Ho un esame. Prova solo se sei in un posto sicuro."):
+        assert not list(independent_reaction(text, "story"))
+
+
+@pytest.mark.parametrize("msg,lang,source", [
+    ("Uso il trapano. Mio fratello deve registrare una traccia tra due minuti.", "it", "tu usi il trapano"),
+    ("Sto usando il trapano e tra cinque minuti la mia collega deve registrare la voce.", "it", "tu stai usando il trapano"),
+    ("I’m playing loud music. My sister has to record a song in five minutes.", "en", "you are playing loud music"),
+])
+def test_advice_and_followup_share_the_actor_responsible_for_the_obstacle(msg,lang,source):
+    from allma_model.utils.conversation_thread import plan_reply
+    thread = ConversationThread.read(msg, [])
+    guide, data, view = plan_reply(thread, "need", msg, [], (), language=lang)
+    assert source in data and msg in data and msg not in guide
+    assert view.events[0].actor == "sender" and " ".join(view.events[0].in_reply(lang=="en")) == source
+    assert "user controls" in guide or "dipende da chi ti parla" in guide
+
+
+def test_a_different_persons_activity_and_unasserted_claims_are_not_the_senders():
+    from allma_model.utils.dialogue_perspective import events_in
+    msg = "My brother is playing loud music. I need to record vocals in six minutes."
+    assert events_in(msg)[0].actor == "your brother"
+    for statement in ("I'm not playing loud music.", "«I’m playing loud music.»", "If I'm playing loud music."):
+        assert not events_in(statement)
+
+
+@pytest.mark.parametrize("report", [
+    "Se sto usando il trapano. Il collega deve registrare la sua voce.",
+    "Paolo dice: «Sto usando il trapano». Devo registrare la mia voce.",
+    "Uso il trapano e Anna usa il trapano. Rita deve registrare.",
+    "My colleague wrote: “I'm playing loud music.” I need to record.",
+])
+def test_ambiguous_advice_does_not_assign_a_source_to_the_user(report):
+    frame = ConversationThread.read(report, [])
+    guide, data = focus_prompt(frame, "need", report, [], ())
+    assert "Fonte del rumore:" not in data and "Noise source:" not in data
+    assert "sospendere" not in guide and "pause their own" not in guide
+
+
+@pytest.mark.parametrize("msg, expected", [
+    ("Ho la musica a palla. Mio fratello deve studiare.", "need"),
+    ("Ascolto la musica. Mia sorella studia.", ""),
+])
+def test_distinct_goals_and_loudness_matter_even_without_a_number(msg, expected):
+    frame = ConversationThread.read(msg, [])
+    assert chat_focus(frame, msg, []) == expected
+
+
+def test_a_quiet_task_is_independent_of_the_person_playing_music():
+    from allma_model.utils.dialogue_perspective import grounded_view
+    ask = "Who needs quiet here?"
+    for text, actor in [
+        ("My sister is playing loud music. I have a meeting soon.", "you"),
+        ("I’m playing loud music. My brother has to record a song.", "your brother"),
+        ("My brother has to record a song. My sister has a meeting shortly.", None),
+        ("I have a meeting soon. My brother has to record a song. Leo is playing loud music.", None),
+    ]:
+        view = grounded_view([text], ask, True, lookup=True)
+        assert (view.allocation[0] if view.allocation else None) == actor
+
+
+def test_a_failure_and_a_subsequent_recovery_set_the_tone_separately():
+    from allma_model.utils.conversation_thread import _outcome
+    failure = "Il registratore ha smesso di funzionare."
+    assert _outcome(failure) == -1
+    assert _outcome(failure + " Ora ha ripreso a funzionare.") == 1
+    assert _outcome("La radio non ha smesso di funzionare.") == 0
+
+
+def test_an_attested_assignment_keeps_its_own_frame():
+    for message in (
+        "La spesa non la faccio io, la fa Irene.",
+        "I will bring the badges and Oscar will bring the paper.",
+    ):
+        thread = ConversationThread.read(message, [])
+        guide, data = focus_prompt(thread, "story", message, [], ())
+        assert "Irene" in data or "Oscar" in data
+        assert "esperienze personali" not in guide and "experience" not in guide
+        assert "anecdotes" not in guide and "second person" not in guide
+
+
+def test_an_unsolicited_state_change_is_a_report_even_without_first_person():
+    for message in (
+        "Il climatizzatore ha smesso di rispondere durante il pranzo.",
+        "La radio ha ripreso a funzionare.",
+        "The machine stopped working during lunch.",
+    ):
+        thread = ConversationThread.read(message, [])
+        assert chat_focus(thread, message, []) == "story"
+    for message in (
+        "La radio non ha smesso di funzionare.",
+        "Se la radio ha smesso di funzionare.",
+        "Spiegami perché ha smesso di funzionare.",
+        "Ha smesso di funzionare?",
+    ):
+        assert chat_focus(ConversationThread.read(message, []), message, []) != "story"
+
+
+def test_local_preference_is_not_overwritten_by_a_choice_for_today():
+    from allma_model.utils.conversation_thread import _personal_preference
+    ask = "A me che cosa piace?"
+    msg = "Mi piace il jazz, ma stamattina ho preferito la radio."
+    first = ConversationThread.read(msg, [])
+    _, first_data = focus_prompt(first, "story", msg, [], (), language="it")
+    assert "Ti piace il jazz" in first_data and "Mi piace il jazz" not in first_data
+    previous = [row(msg), row("Ti piace la radio.", "assistant")]
+    thread = ConversationThread.read(ask, previous)
+    assert chat_focus(thread, ask, previous) == "reference"
+    guide, data = focus_prompt(thread, "reference", ask, previous, (), language="it")
+    assert "Ti piace il jazz" in data and "radio" not in data and ask in data
+    assert "jazz" not in guide
+    for other in ("Marta mi dice: «Mi piace il jazz».", "Mi piace il jazz?", "Se mi piace il jazz.",
+                  "Mi piace il jazz, ma mi piace anche il tango."):
+        assert not _personal_preference(other, ask)
+
+
+def test_a_report_uses_one_actor_frame_for_multiple_objects_and_does_not_change_storage():
+    from allma_model.utils.conversation_thread import plan_reply
+    for msg, lang, second in (
+        ("Ho ordinato l’abbonamento per 24,50 euro e il manuale per altri 8 euro.", "it", "Hai ordinato"),
+        ("I lost my hearing aid and my wallet.", "en", "You lost"),
+    ):
+        thread = ConversationThread.read(msg, [])
+        guide, data, view = plan_reply(thread, "story", msg, [], (), language=lang)
+        assert second in data and msg not in guide and msg not in data
+        assert msg in view.facts
+        assert ("24,50" if lang == "it" else "your wallet") in data
+
+
+def test_an_action_in_a_lookup_question_is_not_a_command_to_perform_the_action():
+    request = "Chi prepara il pannello?"
+    for statement in (
+        "Vera mi scrive: «Io preparo il pannello e tu controlli la facciata».",
+        "Riccardo scrive a Dino: «Io preparo il pannello e tu controlli la facciata».",
+    ):
+        thread = ConversationThread.read(request, [row(statement)])
+        assert chat_focus(thread, request, [row(statement)]) == "reference"
+        guide, data = focus_prompt(thread, "reference", request, [row(statement)], (), language="it")
+        assert "prepara il pannello" in data and "facciata" not in data
+        assert request not in guide
+    assert chat_focus(ConversationThread.read("Prepara una relazione in quattro parti.", []),
+                      "Prepara una relazione in quattro parti.", []) == ""
+
+
+@pytest.mark.parametrize("event", [
+    "Ho prenotato il biglietto da 11,45 euro e la cena alle 19:45.",
+    "Ho pagato la fattura di 1.450,20 euro.",
+    "Ho prenotato un volo alle 08:15.",
+])
+def test_internal_numeric_separators_keep_the_subject_with_its_entire_predicate(event):
+    from allma_model.utils.dialogue_perspective import grounded_view
+    view = grounded_view([event], event, False)
+    assert view.orient(event) == "Hai" + event[2:]
+    assert view.orient(event.replace("1.450,20", "2.450,20").replace("08:15","08:25").replace("11,45","11,46")).startswith("Ho ")
+    assert view.orient("«" + event + "»") == "«" + event + "»"
+
+
+@pytest.mark.parametrize("quote", ["'", "’"])
+def test_corrected_payer_preserves_action_and_elided_object(quote):
+    from allma_model.utils.dialogue_perspective import grounded_view
+    fact = f"L{quote}abbonamento non lo pago io, lo paga Elena."
+    frame = grounded_view([fact], "Chi paga l'abbonamento?", False, lookup=True)
+    assert frame.allocation == ('Elena', f'paga l{quote}abbonamento')
+    for draft in ["Lo pago io.", "Elena prepara e Anna paga l’abbonamento.",
+                  "Elena paga l’abbonamento da 27 euro.", "Elena paga l’abbonamento. Poi paga Anna."]:
+        assert frame.validate_role(draft) == f"Elena paga l{quote}abbonamento."
+    assert not grounded_view([fact], 'Chi paga il taxi?', False, lookup=True).allocation
+    assert not grounded_view([fact], 'Chi compra l’abbonamento?', False, lookup=True).allocation
+
+
+def test_polarity_requires_same_subject_action_and_assertion():
+    from allma_model.utils.dialogue_perspective import event_conflict
+    report = 'Il treno è stato soppresso e ho perso anche l’ultimo autobus. Che fortuna.'
+    assert event_conflict(report, 'Mi dispiace, ma la fortuna è che il treno non è stato soppresso.') == 'Il treno è stato soppresso.'
+    assert event_conflict('The meeting was not cancelled.', 'The meeting was cancelled!') == 'The meeting was not cancelled.'
+    for reply in ['Il treno è stato soppresso.', "L’autobus non è stato soppresso.",
+                  'Se il treno non è stato soppresso...', 'Il treno non è stato soppresso?',
+                  'Il treno non è stato riparato.', 'Non credo che il treno non è stato soppresso.']:
+        assert not event_conflict(report, reply)
+
+
+@pytest.mark.parametrize('message, generated, expected', [
+    ('The printer jammed again and I missed the deadline. Just perfect.',
+     'It sounds like I missed the deadline even though it was supposed to be "just perfect."',
+     'It sounds like you missed the deadline even though it was supposed to be "just perfect."'),
+    ('Great, I lost my wallet.', 'So I lost my wallet.', 'So you lost your wallet.'),
+    ('The printer jammed again and I missed the deadline. Just perfect.',
+     'The irony is that I thought the printer would be perfect, but it jammed again and I missed the deadline.',
+     'The irony is that I thought the printer would be perfect, but it jammed again and you missed the deadline.'),
+    ('Ho perso la borsa.', 'È tardi e ho perso la borsa.', 'È tardi e hai perso la borsa.'),
+    ('I lost my keys.', 'She said it was late and I lost my keys.', ''),
+    ('I lost my keys.', 'If the door jammed and I lost my keys.', ''),
+    ('I lost my keys.', 'You said “It was late and I lost my keys.”', ''),
+    ('Splendido, ho rotto il bicchiere.', 'Ho rotto il bicchiere!', 'Hai rotto il bicchiere!'),
+    ('I lost my keys.', 'I lost my keys yesterday.', ''),
+    ('I lost my keys.', 'I lost my keys again?', ''),
+    ('I lost my keys.', 'You lost your keys.', ''),
+    ('I lost my keys.', 'You said “I lost my keys.”', ''),
+    ('John said “I lost my keys.”', 'I lost my keys.', ''),
+    ('Repeat: I lost my keys.', 'I lost my keys.', ''),
+    ('Ho perso la borsa.', 'Ho perso la borsa blu.', ''),
+])
+def test_exact_self_report_echo_keeps_generated_reaction(message, generated, expected):
+    from allma_model.utils.dialogue_perspective import reorient_account
+    assert reorient_account(message, generated) == expected
