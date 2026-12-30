@@ -1,0 +1,21 @@
+{
+  "nebbia": ["Mi sono fatto due ore di strada per vedere l’alba e ho trovato nebbia fitta. Ne è valsa proprio la pena."],
+  "sollievo": ["Temevo di perdere l’ultimo treno, ma sono arrivata in tempo. Che fortuna!"],
+  "sfogo": ["Ci tenevo tanto a quel colloquio. Non mi hanno presa.", "Non voglio consigli, volevo solo sfogarmi."],
+  "attesa": ["Ho aspettato tutta la mattina il tecnico e non si è presentato.", "Che puntualità."],
+  "mista": ["Sono felice per mia sorella, ma mi dispiace che si trasferisca così lontano."],
+  "fierezza": ["Dopo tre tentativi ho finalmente passato l’esame. Sono fiera di me."],
+  "paura": ["Domani devo parlare davanti a cento persone e ho lo stomaco chiuso."],
+  "compagnia": ["Mi sento un po’ solo stasera. Mi fai compagnia?"],
+  "passaggio": ["Nico mi ha chiesto se a quell’ora troverò ancora un passaggio.", "Secondo te cosa voleva dirmi davvero?"],
+  "nonna": ["Oggi ho parlato con mia nonna dopo un sacco di tempo.", "Mi ha chiesto tre volte se mangio abbastanza.", "Secondo te cosa voleva dirmi davvero?"],
+  "finestra125": ["Sto gelando e la finestra è ancora spalancata."],
+  "tono125": ["Il treno è stato soppresso e ho perso anche l’ultimo autobus. Che fortuna.", "Già, mi mancava solo la pioggia."],
+  "leak125": ["Fantastico, il soffitto perde proprio sul letto appena rifatto.", "E il secchio è bucato. Che meraviglia."],
+  "printer125": ["The printer jammed again and I missed the deadline. Just perfect."],
+  "mixed125": ["I'm proud of my son, but I'll miss him when he moves away."],
+  "quiet125": ["I have a call in five minutes and my roommate is blasting music."],
+  "work125": ["I'm exhausted after that shift. I just need to vent, no advice please."],
+  "good125": ["My train was on time for once. Just perfect."],
+  "normale125": ["Elisa ha lasciato il diario sul tavolo.", "Chi ha lasciato il diario sul tavolo?"]
+}

@@ -2639,3 +2639,162 @@ def test_situation_is_checked_independently_of_the_generator(core):
         assert result.is_valid and wanted in result.content, (question, result.content)
         assert core._llm.generate.call_count == count + 1
         assert core._llm.generate.call_args.kwargs['thought_budget'] >= 64
+
+
+@pytest.mark.parametrize('message,prior,meaning,answer', [
+    ('Che fortuna.', 'Ho perso il volo.', 'irony', 'Accidenti, ci mancava anche il volo perso!'),
+    ('Che fortuna.', 'Sono arrivata in tempo.', 'relief', 'Che bello che tu sia arrivata in tempo!'),
+    ('Volevo solo sfogarmi.', 'Mi hanno scartato alla selezione.', 'listening',
+     'Ci tenevi a quella selezione, dev’essere stata una bella delusione.'),
+    ('Secondo te cosa voleva dirmi?', 'Enzo mi ha chiesto se riuscirò a rientrare.', 'motive',
+     'Forse Enzo voleva capire se avevi bisogno di una mano per rientrare.'),
+    ('Mia sorella è preoccupata, io invece sono tranquilla.', '', 'distinct_feelings',
+     'Tu sei tranquilla anche se tua sorella è preoccupata.'),
+    ('Sono felice per lei ma mi pesa la distanza.', '', 'mixed',
+     'Ti fa piacere per lei e allo stesso tempo vorresti averla più vicina.'),
+])
+def test_pragmatic_evidence_reaches_single_model_call(core, message, prior, meaning, answer):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine(answer)
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    if prior:
+        for report, role in [(prior, 'user'), ('Un’ipotesi inventata su Ercole.', 'assistant')]:
+            core.conversational_memory.store_message(session, report, {}, role=role, user_id='u')
+    result = core.process_message('u', session, message)
+    assert result.metadata['decision'].get('pragmatic_intent') == meaning, core._llm.messages
+    if meaning == 'distinct_feelings':
+        assert 'Distingui come si sente' in core._llm.messages[0]['content']
+        assert 'Altre persone:' in core._llm.messages[0]['content']
+        assert 'Supporto:' in core._llm.messages[0]['content']
+    else:
+        assert 'CONTEXT:' not in core._llm.messages[0]['content']
+    assert prior in core._llm.messages[-1]['content']
+    assert 'Ercole' not in str(core._llm.messages)
+    assert answer not in str(core._llm.messages)
+    assert result.is_valid and result.content == answer
+    core._llm.generate.assert_called_once()
+    assert core._llm.generate.call_args.kwargs['thought_budget'] >= 64
+
+
+def test_new_report_does_not_import_episode_from_sibling_chat(core):
+    other = core.start_conversation('u')
+    core.conversational_memory.store_message(
+        other, 'Il corriere ha consegnato il pacco di ceramica per Olivia.', {}, 'user', 'u')
+    cid = core.start_conversation('u')
+    core.decision_runtime.route = Mock(return_value={'status': 'selected', 'choice': 'memory'})
+    core._llm = MemoryProbeEngine('Tre giorni di ritardo sono tanti.')
+    for msg in ('Il corriere ha tre giorni di ritardo.', 'Ho segnalato il ritardo del mio pacco al corriere.'):
+        response = core.process_message('u',cid,msg)
+        assert not any(w in str(core._llm.messages) for w in ('Olivia', 'ceramica'))
+        assert response.metadata['decision']['memory_scope'] == 'conversation'
+        assert all(m['provenance']=='current' for m in response.metadata['decision'].get('memory_evidence', []))
+        core._llm.answer = 'Ti hanno già risposto?'
+    assert any('Olivia' in row.content for row in core.conversational_memory.messages)
+
+
+def test_reported_question_never_answers_a_pending_assistant_question(core):
+    cid = core.start_conversation('u')
+    for role, msg in [('user', 'Ho rivisto mia zia dopo tanti anni.'),
+                      ('assistant', 'Avete parlato del tuo cane?')]:
+        core.conversational_memory.store_message(cid, msg, {}, role=role, user_id='u')
+    core._llm = MemoryProbeEngine('Forse tua zia voleva rassicurarsi che stessi bene.')
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    result = core.process_message('u', cid, 'Mi ha chiesto tre volte se sto bene.')
+    assert result.metadata['decision']['pragmatic_intent'] == 'reported_question'
+    assert 'cane' not in str(core._llm.messages)
+    assert 'zia' in core._llm.messages[-1]['content']
+    assert core._llm.generate.call_count == 1
+
+
+@pytest.mark.parametrize('supported,hot,power_save,expected', [
+    (True, False, False, 8),
+    (False, False, False, None),
+    (True, True, False, None),
+    (True, False, True, None),
+])
+def test_reasoning_extension_requires_both_capacity_and_engine_support(core, supported, hot, power_save, expected):
+    from types import SimpleNamespace
+    core._llm = MemoryProbeEngine('Dopo tutta quella strada, che beffa!')
+    core._llm.supports_reasoning_grace = supported
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    core.temperature_monitor.get_temperatures = Mock(return_value={'battery': 42 if hot else 32, 'cpu': 46})
+    state = core.system_monitor.get_metabolic_state()
+    core.system_monitor.get_metabolic_state = Mock(return_value=SimpleNamespace(
+        **{**vars(state), 'is_tired': False, 'is_power_save': power_save}))
+    result = core.process_message('u', core.start_conversation('u'), 'Ho perso il treno. Che fortuna.')
+    assert result.metadata['decision']['pragmatic_intent'] == 'irony'
+    core._llm.generate.assert_called_once()
+    options = core._llm.generate.call_args.kwargs
+    assert options.get('reasoning_grace') == expected
+    assert options['thought_budget'] >= 64
+
+
+def test_local_recall_uses_supported_messages_not_a_pending_question(core):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine('Mi hai detto di aver preso una borsa senza precisare il contenuto.')
+    source = 'Ho ritirato una borsa.'
+    ask = 'Che cosa ti ho detto sul contenuto della borsa in questa chat?'
+    for text,role in [(source,'user'), ('Conteneva un quaderno?', 'assistant')]:
+        core.conversational_memory.store_message(session, text, {}, role=role, user_id='u')
+    result = core.process_message('u',session,ask)
+    assert result.metadata['decision']['memory_scope'] == 'conversation'
+    assert result.metadata['decision'].get('pragmatic_intent') == 'local_recall'
+    assert 'quaderno' not in str(core._llm.messages)
+    assert core._llm.messages[-1]['content'] == source + '\n' + ask
+
+
+@pytest.mark.parametrize('report,expected', [
+    ('Lo scanner si è rotto nel pomeriggio.', 'irony'),
+    ('Lo scanner è stato riparato in mattinata.', 'relief'),
+])
+def test_appraisal_of_an_event_does_not_rate_the_previous_answer(core, report, expected, monkeypatch):
+    from allma_model.core import personality_outcomes
+    cid = core.start_conversation('u')
+    for role, msg in [('user', report), ('assistant', 'Parli dello scanner.')]:
+        core.conversational_memory.store_message(cid, msg, {}, role=role, user_id='u')
+    monkeypatch.setattr(personality_outcomes, 'feedback_target', lambda *_: {'kind': 'weak_ack'})
+    core._llm = MemoryProbeEngine('Proprio oggi doveva capitare!' if expected == 'irony' else 'Che sollievo averlo di nuovo!')
+    result = core.process_message('u',cid,'Perfetto.')
+    assert result.metadata['decision'].get('pragmatic_intent') == expected
+    assert report in core._llm.messages[-1]['content']
+
+
+@pytest.mark.parametrize('report,question,subject', [
+    ('Io sono tranquilla, la mia amica è preoccupata per la partenza.', 'Chi è preoccupata?', 'La tua amica'),
+    ('Mio fratello ha perso l’autobus. Io sono arrivato in orario.', 'Chi ha perso l’autobus?', 'Tuo fratello'),
+    ('My sister is excited, I am nervous.', 'Who is nervous?', 'You'),
+])
+def test_closed_person_reference_uses_the_user_account_once(core, report, question, subject):
+    session = core.start_conversation('u')
+    for role, message in [('user', report), ('assistant', 'Giovanni.')]:
+        core.conversational_memory.store_message(session, message, {}, role=role, user_id='u')
+    core._llm = MemoryProbeEngine('Giovanni.')
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    result = core.process_message('u', session, question)
+    assert result.is_valid and result.content == subject, result.content
+    core._llm.generate.assert_called_once()
+    assert core._llm.generate.call_args.kwargs['thought_budget'] >= 64
+
+
+def test_review_corrects_a_negated_event_before_delivery(core):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine('No, Marta non ha lasciato il copione dietro le quinte.')
+    core._llm.binding.reasoning = True
+    core._llm.generate = Mock(wraps=core._llm.generate)
+    report = 'Marta ha lasciato il copione dietro le quinte.'
+    result = core.process_message('u', session, report)
+    assert result.is_valid and result.content == report
+    core._llm.generate.assert_called_once()
+    assert core._llm.generate.call_args.kwargs['thought_budget'] >= 64
+
+
+def test_person_identification_starts_in_the_acknowledgement(core):
+    session = core.start_conversation('u')
+    core._llm = MemoryProbeEngine("Il mio fratello ha perso l'autobus mentre tu sei arrivato in orario.")
+    core._llm.binding.reasoning = True
+    result = core.process_message('u', session, 'Mio fratello ha perso l’autobus. Io sono arrivato in orario.')
+    assert result.is_valid and result.content == "Tuo fratello ha perso l'autobus mentre tu sei arrivato in orario."

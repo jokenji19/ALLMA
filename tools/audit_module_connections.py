@@ -6,11 +6,9 @@ from pathlib import Path
 
 
 def audit(root):
-    package = root / 'allma_model'
-    files = {'.'.join(p.relative_to(root).with_suffix('').parts).removesuffix('.__init__'): p
-             for p in package.rglob('*.py') if 'tests' not in p.parts and '__pycache__' not in p.parts
-             and not p.name.startswith(('test_', 'demo_', 'beta_test_'))
-             and p.name not in {'run_tests.py', 'complete_test.py', 'interactive_allma.py', 'performance_test.py', 'performance_profiler.py'}}
+    paths = (root / 'runtime-files.txt').read_text().splitlines()
+    files = {'.'.join(Path(name).with_suffix('').parts).removesuffix('.__init__'): root / name
+             for name in paths if name.startswith('allma_model/') and name.endswith('.py')}
     graph = {name: set() for name in files}
     errors, missing, bodies = [], [], {}
     for name, path in files.items():
@@ -51,7 +49,7 @@ def audit(root):
             continue
         seen.add(name)
         todo.extend(graph.get(name, set()) - seen)
-    return {'scope': 'Python files eligible for the embedded app payload, excluding tests and demos. Static imports only; dynamic imports, standalone tools and alternate entry points may be absent from reachability.',
+    return {'scope': 'Python files in the Android runtime manifest under allma_model/. Static imports only; dynamic imports, standalone tools and alternate entry points may be absent from reachability.',
             'module_count': len(files), 'reachable_from_main_roots': len(seen & files.keys()),
             'syntax_errors': errors, 'missing_local_import_bases': missing,
             'missing_imports_on_main_paths': [item for item in missing if '.'.join(
@@ -65,7 +63,11 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('output', type=Path)
+    parser.add_argument('--check', action='store_true',
+                        help='Fail for syntax errors or missing local imports on primary paths')
     args = parser.parse_args()
     result = audit(Path(__file__).resolve().parents[1])
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
     print(json.dumps({k: v for k, v in result.items() if k in ('module_count', 'reachable_from_main_roots', 'syntax_errors', 'missing_local_import_bases')}, ensure_ascii=False, indent=2))
+    if args.check and (result['syntax_errors'] or result['missing_imports_on_main_paths']):
+        raise SystemExit(1)

@@ -1,122 +1,38 @@
-# Guida alla Compilazione Android (APK)
+# ALLMA su Android
 
-Questa guida spiega come compilare il progetto ALLMA in un file `.apk` installabile su Android.
+Per la versione del codice consulta [README](README.md). Le versioni distribuite si trovano su [GitHub Releases](https://github.com/jokenji19/ALLMA/releases). La build di sviluppo è firmata con una chiave di debug. Per aggiornare un telefono senza perdere i suoi dati serve la stessa firma dell’app installata.
 
-## Prerequisiti
+## Uso sul telefono
 
-### Su macOS / Linux
-Assicurati di avere installato:
-- Python 3
-- Git
-- Cython (`pip install cython`)
-- Buildozer (`pip install buildozer`)
+Installa il modello dal gestore di ALLMA. Per il confronto di riferimento usiamo Qwen 3.5 2B Q4_K_M con OpenCL. Una volta installate le risorse puoi tenere la chat locale senza un computer o un server. Ricerca sul web e download richiedono rete. La voce, la trascrizione e la visione dipendono dalle risorse scaricate e dai permessi. MiniCPM5 richiede un collaudo distinto.
 
-### Su Windows
-Buildozer non supporta nativamente Windows. Si consiglia di utilizzare:
-- **WSL (Windows Subsystem for Linux)**
-- Una macchina virtuale Linux (Ubuntu)
-- **Google Colab** (metodo più semplice, vedi sotto)
+## Compilazione
 
-## Istruzioni di Compilazione
+Il riferimento riproducibile per ambiente Linux e dipendenze è [build-apk.yml](.github/workflows/build-apk.yml). La configurazione Android è in [buildozer.spec](buildozer.spec). Usa Python 3.11, Buildozer, JDK e Android SDK con gli strumenti della configurazione. Il target è arm64-v8a. Dalla radice del progetto esegui
 
-1.  **Apri il terminale** nella cartella del progetto:
-    ```bash
-    cd /path/to/ALLMA/MODELLO_SVILUPPO_ALLMA(versione 4 stabile)
-    ```
-
-2.  **Inizializza Buildozer** (già fatto, il file `buildozer.spec` è presente):
-    ```bash
-    buildozer init
-    ```
-
-3.  **Aggiorna il blob del core**:
-    ```bash
-    python3 pack_brain.py
-    ```
-
-4.  **Oppure usa la build sicura automatica**:
-    ```bash
-    python3 tools/build_android_safe.py
-    ```
-
-5.  **Lancia la compilazione**:
-    ```bash
-    buildozer android debug
-    ```
-    *La prima volta questo processo può richiedere 15-30 minuti perché deve scaricare l'Android SDK/NDK.*
-
-6.  **Trova l'APK**:
-    Al termine, troverai il file `.apk` nella cartella `bin/`.
-
-7.  **Installa su dispositivo**:
-    Collega il telefono via USB (con Debug USB attivo) e esegui:
-    ```bash
-    buildozer android deploy run
-    ```
-
-## Compilazione con Google Colab (Consigliato)
-
-Se non hai un ambiente Linux pronto, puoi usare questo notebook Colab:
-
-1.  Carica l'intera cartella del progetto su Google Drive.
-2.  Crea un nuovo notebook Colab.
-3.  Esegui questi comandi in una cella:
-
-```python
-!pip install buildozer cython
-!sudo apt-get install -y \
-    python3-pip \
-    build-essential \
-    git \
-    python3 \
-    python3-dev \
-    ffmpeg \
-    libsdl2-dev \
-    libsdl2-image-dev \
-    libsdl2-mixer-dev \
-    libsdl2-ttf-dev \
-    libportmidi-dev \
-    libswscale-dev \
-    libavformat-dev \
-    libavcodec-dev \
-    zlib1g-dev
-
-# Spostati nella cartella del progetto (modifica il percorso)
-%cd /content/drive/MyDrive/ALLMA/MODELLO_SVILUPPO_ALLMA(versione 4 stabile)
-
-# Pulisci build precedenti
-!buildozer android clean
-
-# Compila
-!buildozer android debug
+```bash
+python3 tools/build_android_safe.py
 ```
 
-## Gestione Modello LLM (Intelligenza Artificiale)
+Per verificare le sorgenti senza una compilazione nativa esegui
 
-> [!IMPORTANT]
-> Il file `model-00002-of-00004.safetensors` che hai scaricato fa parte di un modello molto grande (>20GB). **Non è possibile usarlo direttamente su un cellulare** perché richiede troppa memoria RAM.
+```bash
+python3 pack_brain.py
+python3 tools/audit_dialogue_bundle.py > /tmp/allma-runtime.json
+python3 tools/audit_module_connections.py --check /tmp/allma-imports.json
+python3 -m pytest -o addopts="" -q tests/regression
+```
 
-Per far funzionare l'IA sul telefono, devi usare una versione **"Quantizzata"** (compressa) del modello.
+Il file [runtime-files.txt](runtime-files.txt) elenca i componenti distribuiti. Aggiornalo in ordine alfabetico quando aggiungi o sposti moduli. Il comando produce in `.allma-build/` un archivio, l’indice delle impronte e i tre file di avvio. Il processo di compilazione prepara anche il manifesto nativo, poi controlla l’APK con `tools/verify_android_apk.py`. Il controllo richiede `aapt`. Il numero di versione deve concordare tra README, specifica e manifesto Android. Il file `main.py` rimane leggibile e invariato.
 
-### Come fare:
-1.  **Download Automatico**: Esegui lo script incluso nel progetto:
-    ```bash
-    python3 download_model.py
-    ```
-    Questo scaricherà automaticamente **Gemma 3n E2B** (versione ottimizzata) nella cartella `assets/`.
+Android carica l’interfaccia iniziale dalle risorse dell’APK. Il programma e il servizio condividono una cartella privata di solo codice esclusa dal backup. Al riavvio controllano i file rispetto all’indice presente nell’APK. Se mancano file o ne cambia il contenuto, preparano e verificano una copia completa prima di utilizzarla.
 
-2.  **Compilazione**:
-    ```bash
-    buildozer android debug
-    ```
+## Dati e ripristino
 
-### Simbiosi ALLMA-Gemma
-Il sistema è configurato per una **simbiosi totale**:
-- **ALLMA** gestisce la memoria a lungo termine, le emozioni e la personalità.
-- **Gemma 3n E2B** agisce come il centro del linguaggio, generando le frasi.
-- Prima di ogni risposta, ALLMA "inietta" il suo stato emotivo e i ricordi rilevanti nel cervello di Gemma, garantendo che l'IA parli come un'unica entità coerente.
+La cronologia attiva usa SQLite e file locali nello spazio privato dell’app. Non è cifrata separatamente da ALLMA. Le nuove copie automatiche Android sono cifrate e legate a una chiave locale di Android Keystore. Le copie precedenti restano leggibili nel formato ZIP e seguono la normale rotazione. I file temporanei usati per la verifica sono privati e possono contenere dati in chiaro durante l’operazione.
 
-## Note Importanti
+Prima di disinstallare, azzerare i dati o cambiare dispositivo, esporta una copia con password e conservala separatamente. La copia locale dipende dalla chiave del dispositivo. In caso di errore di cifratura ALLMA mantiene le copie precedenti e rinuncia a pubblicare quella nuova. I pesi dei modelli e gli indici ricostruibili non fanno parte del backup.
 
-- **Modello AI**: L'app è configurata in `mobile_mode`. Questo significa che userà modelli ottimizzati e non caricherà librerie pesanti come `transformers` completo se non strettamente necessario.
-- **Permessi**: L'app richiederà permessi di lettura/scrittura memoria per salvare il database di apprendimento (`allma.db`).
+## Collaudo
+
+Per il confronto registra modello, acceleratore, temperatura di campionamento, stato termico e budget di ragionamento. Confronta gli stessi dialoghi in cronologie isolate, misura il tempo dall’invio al primo testo visibile e quello al completamento. Esamina separatamente correttezza, risposte interrotte, ripetizioni e scambi di persona. Genera le prove inedite dopo aver fissato le sorgenti. Conserva le attese fuori dall’app.

@@ -5,6 +5,9 @@ Model weights and generated prose are never an autobiographical source.
 from dataclasses import dataclass
 import re
 import unicodedata
+from allma_model.utils.memory_evidence import (
+    delivery_visible, response_disputed, usable_record, user_report,
+)
 
 
 @dataclass(frozen=True)
@@ -24,8 +27,7 @@ def normalized(text):
 
 
 def attributed_user_event(message, user_id):
-    return (message.role == 'user' and (message.user_id or message.metadata.get('user_id')) == user_id
-            and message.metadata.get('is_valid') is not False)
+    return user_report(message, user_id)
 
 
 def user_events(memory, user_id):
@@ -84,29 +86,13 @@ def grounded_reply(message, memory, user_id, profile=None):
     return None
 
 
-def delivery_visible(metadata):
-    """Legacy messages remain visible; new initiative drafts await host acceptance."""
-    if metadata.get('source') != 'proactive' or 'proactive_delivery' not in metadata:
-        return True
-    delivery = metadata['proactive_delivery']
-    return (isinstance(delivery, dict) and type(delivery.get('version')) is int
-            and delivery['version'] == 1 and delivery.get('state') == 'queued')
-
-
 def history_eligible(message, *, allow_incomplete=False):
-    if message.metadata.get('is_valid') is False or not delivery_visible(message.metadata):
+    if not usable_record(message.metadata, message.role, getattr(message, 'user_id', None)):
         return False
     if (message.role != 'user' and not allow_incomplete
             and message.metadata.get('generation', {}).get('status') == 'truncated_answer'):
         return False
-    if message.role == 'assistant' and response_disputed(message.metadata):
-        return False
     return message.role == 'user' or message.metadata.get('identity_policy') == POLICY_VERSION
-
-
-def response_disputed(metadata):
-    state = metadata.get('response_feedback')
-    return isinstance(state, dict) and state.get('vote') == 'down'
 
 
 def history_content(message):

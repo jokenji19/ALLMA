@@ -27,6 +27,10 @@ def iter_files():
         ROOT / "buildozer.spec",
         ROOT / "android-build-constraints.txt",
         ROOT / "pack_brain.py",
+        ROOT / "runtime_loader.py",
+        ROOT / "runtime-files.txt",
+        ROOT / "startup_ui.py",
+        ROOT / "README.md",
         ROOT / "tools" / "verify_android_apk.py",
         ROOT / "tools" / "build_native_manifest.py",
         ROOT / "libs" / "native_backend" / "AndroidManifest.xml",
@@ -40,7 +44,10 @@ def iter_files():
     exclude_dirs = {".git", ".buildozer", "__pycache__", "unpacked_brain", "bin", "venv", ".venv"}
     exclude_exts = {".pyc", ".bak"}
 
-    for path in include_files:
+    runtime_list = ROOT / 'runtime-files.txt'
+    if runtime_list.is_file():
+        include_files.extend(ROOT / name for name in runtime_list.read_text().splitlines() if '/' not in name)
+    for path in set(include_files):
         if path.exists():
             yield path
 

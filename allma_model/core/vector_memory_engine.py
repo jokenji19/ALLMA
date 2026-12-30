@@ -443,8 +443,11 @@ class VectorMemoryEngine:
                     continue
                 if not isinstance(metadata,dict):
                     continue
-                if allowed_roles is not None and (metadata.get('role') not in allowed_roles or metadata.get('is_valid') is False):
-                    continue
+                if allowed_roles is not None:
+                    from allma_model.utils.memory_evidence import usable_record
+                    role = metadata.get('role')
+                    if role not in allowed_roles or not usable_record(metadata, role, user_id):
+                        continue
                 if conversation_id is not None and metadata.get('conversation_id') != conversation_id:
                     continue
                 if metadata.get('revoked') is True or metadata.get('status') in ('revoked','superseded'):

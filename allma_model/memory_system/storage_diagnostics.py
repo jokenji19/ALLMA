@@ -232,7 +232,9 @@ def startup_revocation(path):
     require(bool(memory.vector_engine.search('u','ombrello')),'Source unavailable')
     memory.messages[0].metadata['revoked']=True;memory.save_memory()
     restored=ConversationalMemory(storage_dir=str(path),incremental=True)
-    require(restored.vector_engine.count()==1,'Startup duplicated a source')
+    require(len(restored.messages)==1 and restored.messages[0].metadata.get('revoked') is True,
+            'Revocation lost the historical record')
+    require(restored.vector_engine.count()==0,'Revoked text remains in the derived index')
     require(not restored.vector_engine.search('u','ombrello',allowed_roles=('user',)),'Old revocation ignored')
 
 

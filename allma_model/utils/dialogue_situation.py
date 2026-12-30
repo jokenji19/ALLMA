@@ -7,6 +7,7 @@ turn one into another.
 
 from dataclasses import dataclass
 import re
+from .memory_evidence import user_report
 
 from .dialogue_perspective import BoundSpan, Viewpoint, addressed
 
@@ -24,7 +25,7 @@ _GIVE = frozenset(
 _WORD = r"[a-zà-ÿ][a-zà-ÿ'-]{0,28}"
 _NAME = r"[A-ZÀ-Þ][a-zà-ÿ]{1,28}"
 _ART = r"(?:il |lo |la |i |gli |le |un |una |uno |l[’']|the |a |an |my )"
-_PREP = r"(?:a |al |alla |allo |all[’']|in |nel |nella |nello |nell[’']|sul |sulla |sullo |sull[’']|sotto (?:il |la )?|to |at |on |under |into |inside )"
+_PREP = r"(?:a |al |alla |allo |all[’']|in |nel |nella |nello |nell[’']|sul |sulla |sullo |sull[’']|sotto |dietro |sopra |davanti a |accanto a |to |at |on |under |into |inside |behind |beside |above |next to |in front of )"
 _THING = rf"{_WORD}(?: {_WORD})?"
 # Limit the number of tokens in each constituent, including on malformed input.
 _PREDICATE = re.compile(
@@ -256,7 +257,7 @@ def _mentions(text, item):
 def _timeline(history):
     events = []
     for row in history[-48:]:
-        if row.role != 'user':
+        if not user_report(row):
             continue
         text = row.content.strip()
         if not text or text.endswith('?'):
@@ -309,6 +310,44 @@ _REJECTS_REPORT = re.compile(
 )
 
 
+def _unverified_placement(event, fact, answer):
+    """Check single factual confirmations, leaving speculation and questions alone."""
+    if (event.effect != 'place' or not event.destination or event.status != 'reported'
+            or len(answer) > 400 or _QUALIFIED.search(answer)
+            or re.search(r'[?«»“”"\n]|\b(?:credo|sembra|immagino|maybe|guess|seems?|likely)\b',
+                         answer, re.I)):
+        return False
+    assertion = answer.rstrip('.!')
+    if re.search(r'[.!;]', assertion):
+        return False
+    if event.actor != 'sender' and _mentions(assertion, event.actor):
+        # A denial can omit the entire predicate. Bind it to the named
+        # actor only in a direct acknowledgement of one reported event.
+        if re.fullmatch(r"(?:no[,! ]+)?(?:non (?:è stat[oa]|era|è)|it (?:was not|wasn['’]t|is not|isn['’]t)) "
+                        + re.escape(event.actor), assertion, re.I):
+            return True
+        # Being told about a placement is not evidence of participation or
+        # direct observation. Require the same actor and the same location.
+        if _mentions(assertion, event.destination):
+            if re.match(r"^(?:(?:io )?ho (?:fatto|eseguito|portato|spostato)|i (?:did|moved|carried))\b",
+                        assertion, re.I):
+                return True
+            if (re.match(r"^(?:(?:io )?ho (?:visto|osservato) (?:(?:come|che) )?|"
+                         r"i (?:saw|watched|witnessed) (?:how )?)" + re.escape(event.actor) + r"\b",
+                         assertion, re.I)
+                    and _mentions(assertion, event.item)):
+                return True
+    # The parser may not see a movement after a confirmation verb. Match
+    # the complete attested assertion, never just a shared noun or city.
+    start = re.search(r'(?<!\w)' + re.escape(fact) + r'(?!\w)', assertion, re.I)
+    if not start:
+        return False
+    suffix = assertion[start.end():].lstrip(' ,')
+    return bool(re.fullmatch(
+        r"(?:(?:a|al|alla|in|nel|nello|nella|presso|at|inside|near|outside|on) |all[’'])"
+        r"[\w’' -]{2,100}", suffix, re.I))
+
+
 @dataclass(frozen=True)
 class ReportSpan(BoundSpan):
     """Keep normal reactions, but do not turn an event into invented dialogue."""
@@ -319,7 +358,8 @@ class ReportSpan(BoundSpan):
         response = text.strip()
         # A bare contradiction is not evidence against a narrated event.
         # This check is scoped to the acknowledgement, never to open questions.
-        if _REJECTS_REPORT.fullmatch(response.strip('*')):
+        if (_REJECTS_REPORT.fullmatch(response.strip('*'))
+                or _unverified_placement(self.event, self.value, response)):
             return self.value
         if self.event.actor == 'sender':
             # The same first-person wording changes owner across turns.
@@ -771,14 +811,19 @@ def interpret(message, history):
         return None
     if message.endswith('?'):
         if history and (meaning := _MEANING.fullmatch(message)):
-            reports = [row.content.strip() for row in history[-5:] if row.role == 'user'][-2:]
+            recent = [row for row in history[-5:] if row.role == 'user'][-2:]
+            # Dropping just one participant can bind an orphan pronoun to a
+            # different meeting. Abstain when the pair is not trustworthy.
+            if not all(user_report(row) for row in recent):
+                return None
+            reports = [row.content.strip() for row in recent]
             if (
                 reports
                 and _SPEECH.search(reports[-1])
                 and all(len(r) <= 230 and not re.search(r'[<>\x60\n?]', r) for r in reports)
             ):
                 if len(reports) > 1 and not re.search(
-                    r"\b(?:parlato con|ho visto|ho incontrato|talked to|spoke to|met|called)\b",
+                    r"\b(?:parlato con|ho visto|ho incontrato|ho sentito|ho rivisto|talked to|spoke to|met|called)\b",
                     reports[0],
                     re.I,
                 ):
@@ -792,7 +837,7 @@ def interpret(message, history):
                 message,
                 re.I,
             ) or re.match(r"^(?:e )?a chi l['’]", message, re.I):
-                last = next((r.content.strip() for r in reversed(history[-48:]) if r.role == 'user'), '')
+                last = next((r.content.strip() for r in reversed(history[-48:]) if user_report(r)), '')
                 if not last or not (last.endswith('?') or _event(last) or _PRONOUN.match(last)):
                     return None
             return _resolve(message, _timeline(history))

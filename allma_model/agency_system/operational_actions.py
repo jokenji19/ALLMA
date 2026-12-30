@@ -2,24 +2,26 @@
 import hashlib
 import logging
 import math
+from allma_model.utils.memory_evidence import usable_record
 from numbers import Real
 import time
 from .action_cycle import ActionCycle, LocalAction
 from .decision_engine import Decision
 
 
-def retrieve_user_memory(memory, user_id, message):
+def retrieve_user_memory(memory, user_id, message, *, conversation_id=None):
     """Both backends are explicitly scoped to the requesting user.
 
     Only attributed user records can become prompt evidence. A retrieved report
     is evidence of what a user said, not independent verification of world facts.
     """
+    scope = {'conversation_id': conversation_id} if conversation_id is not None else {}
     if getattr(memory, 'vector_engine', None) is not None:
         if callable(getattr(memory,'search_user_reports',None)):
-            raw=memory.search_user_reports(user_id,message,top_k=3)
+            raw=memory.search_user_reports(user_id,message,top_k=3,**scope)
         else:
             raw = memory.vector_engine.search(user_id=user_id, query=message, top_k=3,
-                                             use_expansion=True, allowed_roles=('user',), exclude_query_replays=True)
+                                             use_expansion=True, allowed_roles=('user',), exclude_query_replays=True, **scope)
     else:
         raw = []
         for score, record in memory.retrieve_relevant_context(message, user_id=user_id, max_results=3, exclude_query_replays=True):
@@ -32,9 +34,8 @@ def retrieve_user_memory(memory, user_id, message):
         metadata = item.get('metadata', {})
         score = item.get('score', 0.)
         if (not isinstance(metadata, dict) or metadata.get('role') != 'user'
-                or metadata.get('is_valid') is False
-                or metadata.get('revoked') is True or metadata.get('status') in ('revoked','superseded')
-                or metadata.get('user_id', user_id) != user_id
+                or (conversation_id is not None and metadata.get('conversation_id') != conversation_id)
+                or not usable_record(metadata, 'user', user_id)
                 or not isinstance(item.get('content'), str) or not item['content'].strip()
                 or not isinstance(score, Real) or isinstance(score, bool) or not math.isfinite(score) or not 0 <= score <= 1):
             continue
@@ -43,7 +44,7 @@ def retrieve_user_memory(memory, user_id, message):
     return sorted(result, key=lambda item: item['score'], reverse=True)[:3]
 
 
-def memory_step(core, user_id, message, decision, cancel_event=None):
+def memory_step(core, user_id, message, decision, cancel_event=None, *, conversation_id=None):
     """One read, then deterministic provenance verification; no second inference.
 
     A host-required personal lookup cannot be vetoed by a mistaken model route.
@@ -53,7 +54,7 @@ def memory_step(core, user_id, message, decision, cancel_event=None):
     observations = []
 
     def execute():
-        records = retrieve_user_memory(core.conversational_memory, user_id, message)
+        records = retrieve_user_memory(core.conversational_memory, user_id, message, conversation_id=conversation_id)
         observations.extend(records)
         return {'records': records, 'scope_user':user_id, 'source':'scoped_user_reports'}
 

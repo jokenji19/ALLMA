@@ -2,8 +2,8 @@
 <!-- Manual Manifest Override for ALLMA AI -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
       package="org.allma.allma_prime"
-      android:versionCode="10241"
-      android:versionName="0.1"
+      android:versionCode="102721"
+      android:versionName="0.9.1.123"
       android:installLocation="auto">
 
     <supports-screens

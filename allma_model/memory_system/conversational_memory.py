@@ -6,7 +6,7 @@ import json
 import os
 import hashlib
 from allma_model.utils.persistence import atomic_write_json
-from allma_model.core.autobiographical_identity import delivery_visible, response_disputed
+from allma_model.utils.memory_evidence import delivery_visible, usable_record
 from .history_changes import PersistedRow, HistoryChanges
 import re
 from collections import defaultdict, Counter
@@ -130,8 +130,7 @@ class ConversationalMemory:
     def _message_index_rows(self, messages, *, resolve_legacy=True):
         owners=None
         for message in messages:
-            if (not message.content.strip() or message.metadata.get('is_valid') is False
-                    or not delivery_visible(message.metadata) or response_disputed(message.metadata)):
+            if not message.content.strip() or not usable_record(message.metadata, message.role, message.user_id):
                 continue
             uid = message.user_id or message.metadata.get('user_id')
             if not uid and resolve_legacy:
@@ -357,6 +356,12 @@ class ConversationalMemory:
             else [c for convs in self.conversations.values() for c in convs]
         )
         
+        if exclude_query_replays:
+            from allma_model.utils.memory_evidence import is_replayed_question
+            conversations = [row for row in conversations
+                             if row.metadata.get('role') == 'user'
+                             and usable_record(row.metadata, 'user', user_id)
+                             and not is_replayed_question(row.content, current_topic)]
         if conversations and (
             not self.vectorizer.vocab
             or any(c.embeddings is None for c in conversations)
@@ -397,19 +402,6 @@ class ConversationalMemory:
                 bonus = 0.5 if topic_tokens & content_tokens else 0.0
                 return sim + bonus
             results.sort(reverse=True, key=score_pair)
-            if exclude_query_replays:
-                from allma_model.utils.memory_evidence import is_replayed_question
-                filtered = []
-                for item in results:
-                    text = item[1].content
-                    if item[1].metadata.get('role') != 'user' or item[1].metadata.get('is_valid') is False:
-                        continue
-                    if item[1].metadata.get('revoked') is True or item[1].metadata.get('status') in ('revoked','superseded'):
-                        continue
-                    if is_replayed_question(text, current_topic):
-                        continue
-                    filtered.append(item)
-                results = filtered
             return results[:max_results]
 
         for conv in conversations:
@@ -693,51 +685,17 @@ class ConversationalMemory:
             self.user_data = getattr(self, 'user_data', {})
             if user_id not in self.user_data: self.user_data[user_id] = {}
 
-        # NAME CAPTURE PATTERN
+        # Only a direct declaration can update the legacy profile. Model
+        # output is transcript data, even when it contains a MEM directive.
         if role == "user":
+            from allma_model.core.autobiographical_identity import declared_name
             import re
-            # Name
-            name_pattern = re.search(r"(?:mi chiamo|sono|il mio nome è) (\w+)", message, re.IGNORECASE)
-            if name_pattern:
-                extracted_name = name_pattern.group(1)
-                self.user_data[user_id]['name'] = extracted_name
-                print(f"🧠 MEMORY: Name captured '{extracted_name}'")
-            
-            # GENERIC PREFERENCE PATTERN: "Il mio [KEY] preferito è [VALUE]"
-            # e.g. "Il mio colore preferito è il blu" -> key=colore, value=blu
-            pref_pattern = re.search(r"(?:il mio|la mia) (\w+) preferit[oa] è (?:il |lo |la |i |le )?([\w\s]+)", message, re.IGNORECASE)
-            if pref_pattern:
-                key = pref_pattern.group(1).lower() # colore
-                value = pref_pattern.group(2).strip() # blu
-                if value.endswith('.'): value = value[:-1]
-                self.user_data[user_id][key] = value
-                print(f"🧠 MEMORY: Fact captured '{key}' = '{value}'")
-        
-        # --- PHASE 18: COGNITIVE MEMORY (LLM-DRIVEN) ---
-        # Parse "MEM=" commands from the Assistant's own thought process
-        if role == "assistant":
-            # Search for [[TH:...]] block
-            import re
-            th_block = re.search(r"\[\[TH:(.*?)\]\]", message, re.DOTALL)
-            if th_block:
-                content_inside = th_block.group(1)
-                print(f"🧠 [DEBUG] TH Block trovato: {content_inside[:150]}...")  # PHASE 20: Debug logging
-                
-                # PHASE 20 FIX: More flexible regex to handle underscores, Italian chars, spaces
-                # Pattern: MEM=key:value where key can have letters/numbers/underscores/spaces
-                # and value can have letters/numbers/spaces/dots/commas/Italian accents
-                mem_cmd = re.search(r"MEM=([a-zA-Z0-9_\s]+):([a-zA-Z0-9_\s\.\,àèéìòùÀÈÉÌÒÙ]+)", content_inside)
-                
-                if mem_cmd:
-                    key = mem_cmd.group(1).strip().replace(' ', '_')  # Replace spaces with underscores
-                    value = mem_cmd.group(2).strip()
-                    self.user_data[user_id][key.lower()] = value
-                    print(f"🧠 COGNITIVE MEMORY: Analizzato & Salvato Fatto '{key}' = '{value}'")
-                else:
-                    print(f"🧠 [DEBUG] Nessun comando MEM= trovato nel blocco TH")  # PHASE 20: Debug logging
-            else:
-                print(f"🧠 [DEBUG] Nessun blocco [[TH:...]] trovato nel messaggio")  # PHASE 20: Debug logging
-
+            if name := declared_name(message):
+                self.user_data[user_id]['name'] = name
+            pref = re.fullmatch(r"(?:il mio|la mia) (\w+) preferit[oa] è (?:il |lo |la |i |le )?([\w ]+)[.!]?",
+                                message.strip(), re.IGNORECASE)
+            if pref and pref[1].casefold() not in ('name', 'user_id', 'role'):
+                self.user_data[user_id][pref[1].casefold()] = pref[2].strip()
 
         msg = Message(
             role=role,
@@ -906,7 +864,6 @@ class ConversationalMemory:
         )
         
         self.save_memory()
-        print(f"🌙 DREAM: Insight stored: '{content[:50]}...'")
 
     def get_random_topics(self, limit: int = 2) -> List[str]:
         """

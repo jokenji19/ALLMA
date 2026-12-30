@@ -17,9 +17,11 @@ import uuid
 
 from allma_model.core.autobiographical_identity import POLICY_VERSION
 from allma_model.utils.persistence import StateRecoveryRequired
+from allma_model.utils.memory_evidence import user_report, usable_record
 
 EFFECTS = ('answer_recall', 'incremental_learning', 'knowledge_memory',
            'neuroplasticity', 'identity_state')
+
 
 
 def digest(text):
@@ -101,6 +103,8 @@ class DeliveryUpdates:
     @staticmethod
     def eligible(record):
         meta = record.metadata
+        if not usable_record(meta, record.role, getattr(record, 'user_id', None)):
+            return False
         reference = meta.get('delivery_update')
         if isinstance(reference,dict) and reference.get('kind')=='tool':
             return (record.role=='assistant' and meta.get('is_valid') is True and meta.get('knowledge_verified') is True
@@ -115,7 +119,7 @@ class DeliveryUpdates:
     def prepare(self, user_id, conversation_id, question, answer, topic, recall_key, violations):
         with self.core.conversational_memory.lock:
             source = next((m for m in reversed(self.core.conversational_memory.messages)
-                if m.role == 'user' and m.user_id == user_id and m.conversation_id == conversation_id
+                if user_report(m, user_id) and m.conversation_id == conversation_id
                 and m.content == question), None)
         if source is None:
             raise ValueError('No durable input for delivery updates')
@@ -188,13 +192,12 @@ class DeliveryUpdates:
     def _resolve(self, intent, records):
         self.validate(intent)
         if intent.get('kind')=='experience':
-            source = next((m for m in records if m.role=='user'
-                and m.user_id==intent['user'] and m.conversation_id==intent['conversation']
+            source = next((m for m in records if user_report(m, intent['user']) and m.conversation_id==intent['conversation']
                 and m.metadata.get('experience_update')==intent and digest(m.content)==intent['input_sha256']),None)
             return (source,None) if source is not None else None
         answer = next((m for m in records if m.role=='assistant'
             and m.metadata.get('delivery_update',{}).get('event')==intent['event']),None)
-        source = next((m for m in records if m.role=='user' and m.user_id==intent['user']
+        source = next((m for m in records if user_report(m, intent['user'])
             and m.conversation_id==intent['conversation']
             and m.timestamp.isoformat()==intent['input_timestamp']
             and digest(m.content)==intent['input_sha256']),None)
@@ -280,7 +283,7 @@ class DeliveryUpdates:
                         for record in records:
                             keys=[]
                             if 'delivery_update' in record.metadata and self.eligible(record):keys.append('delivery_update')
-                            if record.role=='user' and 'experience_update' in record.metadata:keys.append('experience_update')
+                            if 'experience_update' in record.metadata and user_report(record):keys.append('experience_update')
                             for key in keys:self._enqueue_in(db,record.metadata[key])
                     self.needs_sync = False
                 with sqlite3.connect(self.path) as db:

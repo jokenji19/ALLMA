@@ -1,6 +1,9 @@
 """Check the packaged Python/runtime payload before deploying an ALLMA APK."""
 import argparse
-import ast
+import configparser
+import shutil
+import subprocess
+import os
 import hashlib
 import io
 import json
@@ -13,13 +16,49 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 
 
+from pack_brain import check_release, files, LAUNCH, launcher_source, EARLY
+
+
+def verify_runtime(package):
+    expected = {name: hashlib.sha256(data).hexdigest() for name, data in files()}
+    for key in ('assets/allma/index.json', 'assets/allma/runtime.zip', 'assets/private.tar'):
+        if package.namelist().count(key) != 1:
+            raise ValueError(f'Missing or duplicate Android entry {key}')
+    if json.loads(package.read('assets/allma/index.json')) != expected:
+        raise ValueError('APK runtime inventory does not match the sources')
+    with zipfile.ZipFile(io.BytesIO(package.read('assets/allma/runtime.zip'))) as archive:
+        if sorted(archive.namelist()) != sorted(set(expected) - EARLY):
+            raise ValueError('Unexpected APK runtime inventory')
+        for name, digest in expected.items():
+            data = package.read('assets/startup/' + name) if name in EARLY else archive.read(name)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError(f'APK runtime differs from {name}')
+
+
+def verify_version(apk):
+    version = check_release()
+    spec = configparser.ConfigParser(interpolation=None)
+    spec.read(ROOT / 'buildozer.spec')
+    app = spec['app']
+    sdk = os.getenv('ANDROID_SDK_ROOT') or os.getenv('ANDROID_HOME') or app['android.sdk_path']
+    candidates = sorted((Path(sdk) / 'build-tools').glob('*/aapt'))
+    if not candidates:
+        candidates = sorted((ROOT / app['android.sdk_path'] / 'build-tools').glob('*/aapt'))
+    tool = shutil.which('aapt') or (str(candidates[-1]) if candidates else None)
+    if not tool:
+        raise ValueError('Android build-tools aapt missing')
+    output = subprocess.check_output([tool, 'dump', 'badging', str(apk)], text=True)
+    expected = f"package: name='{app['package.domain']}.{app['package.name']}' " \
+               f"versionCode='{app['android.numeric_version']}' versionName='{version}'"
+    if not output.startswith(expected):
+        raise ValueError('APK version or package differs from buildozer.spec')
+    return version
+
+
 def verify_apk(apk):
-    tree = ast.parse((ROOT / 'main.py').read_text())
-    payload = next(ast.literal_eval(node.value) for node in tree.body
-                   if isinstance(node, ast.Assign) and any(
-                       isinstance(target, ast.Name) and target.id == 'ZIP_DATA'
-                       for target in node.targets))
+    version = verify_version(apk)
     with zipfile.ZipFile(apk) as package:
+        verify_runtime(package)
         if not any(b'Lorg/allma/runtime/NativeProcessHealth;' in package.read(name)
                    and b'ownerForOperation' in package.read(name)
                    for name in package.namelist() if name.startswith('classes') and name.endswith('.dex')):
@@ -42,9 +81,16 @@ def verify_apk(apk):
                 raise ValueError('APK contains local state or development caches')
             if any(n.startswith(('libs/recipes/', 'libs_custom/')) for n in names):
                 raise ValueError('APK contains obsolete native libraries or build-only recipes')
-            entry = next(m for m in private.getmembers() if m.name in ('main.py', 'main.pyc'))
-            if payload.encode() not in private.extractfile(entry).read():
-                raise ValueError('APK does not contain the current embedded source payload')
+            if any(name.startswith(('allma_model/', 'assets/')) for name in names):
+                raise ValueError('Runtime duplicated inside private.tar')
+            for name in LAUNCH:
+                members = [m for m in private.getmembers() if m.name.removeprefix('./') in (name, name+'c')]
+                if len(members) != 1:
+                    raise ValueError(f'Missing or duplicated launcher {name}')
+                data = private.extractfile(members[0]).read()
+                marker = hashlib.sha256((ROOT / name).read_bytes()).hexdigest().encode()
+                if marker not in data or (members[0].name.endswith('.py') and data != launcher_source(name)):
+                    raise ValueError(f'Stale Android launcher {name}')
         with tarfile.open(fileobj=io.BytesIO(package.read('lib/arm64-v8a/libpybundle.so')), mode='r:*') as bundle:
             names = set(bundle.getnames())
             base = '_python_bundle/site-packages/'
@@ -104,7 +150,7 @@ def verify_apk(apk):
             library = bundle.extractfile(base + 'llama_cpp/libllama.so').read()
             if not all(name in library for name in (b'qwen35', b'lfm3')):
                 raise ValueError('Native library lacks Qwen 3.5 or LFM3 architecture')
-    return {'apk': str(Path(apk).resolve()), 'sha256': hashlib.sha256(Path(apk).read_bytes()).hexdigest(),
+    return {'version':version, 'apk': str(Path(apk).resolve()), 'sha256': hashlib.sha256(Path(apk).read_bytes()).hexdigest(),
             'payload_matches': True, 'startup_assets_match': True, 'native_presplash_matches': True, 'kivymd': '1.2.0', 'native_arch': 'arm64-v8a',
             'llama_cpp_python':runtime['python_version'], 'llama_cpp_release':runtime['llama_cpp_release'],
             'qwen35':True, 'lfm3':True,

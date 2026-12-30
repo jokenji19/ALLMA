@@ -1,127 +1,89 @@
-
-import os
-import zipfile
-import base64
+"""Prepare the Android inputs without rewriting any tracked source files."""
+import configparser
+import hashlib
+import json
+from pathlib import Path
 import re
-import io
+import zipfile
 
-def pack_and_update():
-    print("Packing allma_model...", flush=True)
-    
-    # Create in-memory zip
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-        # 1. Walk allma_model
-        for root, dirs, files in os.walk('allma_model'):
-            dirs[:] = [d for d in dirs if d not in ['__pycache__', '.git', '.DS_Store', 'tests']]
-            if any(x in root for x in ['/tests', '/__pycache__']):
-                continue
-            for file in files:
-                if file in ['.DS_Store', '.gitignore', 'allma_diary.json']:
-                    continue
-                if file.endswith('.pyc'): continue
-                if file.endswith('.bak'): continue
-                if file.endswith('.log'): continue # Exclude logs
-                if file.endswith('.zip'): continue # Exclude zips (models should be downloaded)
-                if '.backup' in file: continue
-                if file.endswith('.backup'): continue
-                if file.endswith('.tmp'): continue
-                if file.startswith('debug_') and file.endswith('.txt'): continue # Exclude heavy debug dumps
-                if file.startswith('crash_') and file.endswith('.log'): continue # Exclude crash dumps
-                if file.startswith('demo_') and file.endswith('.py'): continue
-                if file.startswith('beta_test_') and file.endswith('.py'): continue
-                if file.startswith('test_') and file.endswith('.py'): continue
-                if file.startswith('performance_') and file.endswith('.py'): continue
-                if file in ['run_tests.py', 'complete_test.py', 'interactive_allma.py', 'performance_test.py', 'performance_profiler.py']:
-                    continue
-                
-                abs_path = os.path.join(root, file)
-                rel_path = os.path.relpath(abs_path, '.')
-                print(f"Adding (Model) {rel_path}", flush=True)
-                zf.write(abs_path, rel_path)
+from runtime_loader import EARLY, checked_name
 
-        # 2. Walk assets
-        if os.path.exists('assets'):
-            for root, dirs, files in os.walk('assets'):
-                dirs[:] = [d for d in dirs if d not in ['__pycache__', '.git', '.DS_Store']]
-                for file in files:
-                    if file in ['.DS_Store']: continue
-                    
-                    abs_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(abs_path, '.')
-                    print(f"Adding (Assets) {rel_path}", flush=True)
-                    zf.write(abs_path, rel_path)
-        else:
-            print("WARNING: assets directory not found!", flush=True)
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / '.allma-build'
+LAUNCH = ('main.py', 'service.py', 'runtime_loader.py')
 
-        # 3. Walk benchmarks
-        if os.path.exists('benchmarks'):
-            for root, dirs, files in os.walk('benchmarks'):
-                dirs[:] = [d for d in dirs if d not in ['__pycache__', '.git', '.DS_Store', 'reports']] # Skip reports
-                for file in files:
-                    if file in ['.DS_Store']: continue
-                    abs_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(abs_path, '.')
-                    print(f"Adding (Benchmarks) {rel_path}", flush=True)
-                    zf.write(abs_path, rel_path)
 
-        # 4. Add specific root scripts
-        root_scripts = ['startup_ui.py', 'benchmark_iq.py', 'reliability_battery.py', 'reliability_android.py', 'memory_recovery_battery.py', 'long_history_battery.py', 'preservation_battery.py', 'reproduce_memory_fail.py', 'verify_soul.py']
-        for script in root_scripts:
-            if os.path.exists(script):
-                 print(f"Adding (Root Script) {script}", flush=True)
-                 zf.write(script, script)
-    
-    encoded = base64.b64encode(buffer.getvalue()).decode('utf-8')
-    print(f"Blob size: {len(encoded)} chars", flush=True)
-    
-    print("Reading main.py...", flush=True)
-    with open('main.py', 'r') as f:
-        content = f.read()
-        
-    # Regex to find ZIP_DATA = "..."
-    # We assume string starts with "UEsDB" (PK zip header in b64)
-    # Be careful with regex dot matching newline vs not. B64 is one line? 
-    # In the file view it looked like one line.
-    
-    # Robust replacement strategy
-    print("Injecting new payload...", flush=True)
-    
-    # Find start
-    start_marker = 'ZIP_DATA = "'
-    start_idx = content.find(start_marker)
-    if start_idx == -1:
-        print("ERROR: Could not find ZIP_DATA variable in main.py")
-        return
-        
-    start_quote = start_idx + len(start_marker)
-    
-    # Find end quote - this is tricky if the blob is huge and possibly split?
-    # Usually it's one huge line in python scripts generated this way.
-    # We look for the next " that is NOT escaped.
-    
-    # Faster approach: Regex
-    # Pattern: ZIP_DATA = "([A-Za-z0-9+/=]+)"
-    # But regex on 1MB string might be slow/hang in some envs? No, Python is fine.
-    
-    new_content = re.sub(
-        r'ZIP_DATA = "[A-Za-z0-9+/=\n\r]*"',
-        f'ZIP_DATA = "{encoded}"',
-        content,
-        count=1
-    )
-    
-    if len(new_content) == len(content) and encoded not in content:
-         # Fallback if regex failed (maybe due to newlines)
-         print("Regex failed to match, trying manual slice replacement", flush=True)
-         # Assume it ends at the next quote
-         # Actually, let's just assume the structure we saw
-         pass # If regex fails we might be in trouble, but let's try the simple one first
-    
-    with open('main.py', 'w') as f:
-        f.write(new_content)
-        
-    print("SUCCESS: main.py updated with new code blob.", flush=True)
+def files(root=ROOT):
+    from allma_model.utils.runtime_storage import STATE_FILES
+    names = (root / 'runtime-files.txt').read_text().splitlines()
+    if sorted(set(names)) != names or not (EARLY | {'allma_model/ui/app_entry.py'}) <= set(names):
+        raise ValueError('Runtime list must be sorted, unique and include the entry point')
+    for name in names:
+        path = root / checked_name(name)
+        if (path.resolve() != path or name in STATE_FILES or path.suffix in
+                {'.db', '.sqlite', '.pyc', '.gguf', '.zip'} or
+                name.endswith(('/continuita_qa.py', '/allma_diary.json'))):
+            raise ValueError(f'Unsafe runtime input {name}')
+        data = path.read_bytes()
+        if name.endswith('.py'):
+            compile(data, name, 'exec')
+        yield name, data
 
-if __name__ == "__main__":
-    pack_and_update()
+
+def check_release(root=ROOT):
+    spec = configparser.ConfigParser(interpolation=None)
+    spec.read(root / 'buildozer.spec')
+    app = spec['app']
+    version = app['version']
+    match = re.fullmatch(r'0\.9\.1\.(\d+)', version)
+    if not match or int(app['android.numeric_version']) != 102598 + int(match[1]):
+        raise ValueError('Check Android version and versionCode')
+    if f'**Android {version}**' not in (root / 'README.md').read_text().splitlines()[:5]:
+        raise ValueError('README version does not match Android')
+    if app['source.dir'] != '.allma-build/launcher':
+        raise ValueError('Android must only package the generated launcher directory')
+    from xml.etree import ElementTree
+    manifest = ElementTree.parse(root / 'AndroidManifest.xml').getroot()
+    ns = '{http://schemas.android.com/apk/res/android}'
+    if (manifest.get(ns+'versionName') != version
+            or manifest.get(ns+'versionCode') != app['android.numeric_version']):
+        raise ValueError('Android manifest version does not match the build')
+    if 'ZIP_DATA' in (root / 'main.py').read_text():
+        raise ValueError('Do not embed generated code in main.py')
+    return version
+
+
+def launcher_source(name, root=ROOT):
+    data = (root / name).read_bytes()
+    marker = hashlib.sha256(data).hexdigest()
+    return data + f"\n__allma_source__ = '{marker}'\n".encode()
+
+
+def prepare():
+    version = check_release()
+    launcher = BUILD / 'launcher'
+    launcher.mkdir(parents=True, exist_ok=True)
+    if {p.name for p in launcher.iterdir()} - set(LAUNCH):
+        raise ValueError('Unexpected files in the launcher directory')
+    entries = {}
+    temp = BUILD / 'runtime.tmp'
+    with zipfile.ZipFile(temp, 'w') as archive:
+        for name, data in files():
+            item = zipfile.ZipInfo(name)
+            item.create_system = 3
+            item.external_attr = 0o100644 << 16
+            if name not in EARLY:
+                archive.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
+            entries[name] = hashlib.sha256(data).hexdigest()
+    temp.replace(BUILD / 'runtime.zip')
+    metadata = json.dumps(entries, sort_keys=True, separators=(',', ':')).encode()
+    (BUILD / 'index.json').write_bytes(metadata)
+    for name in LAUNCH:
+        data = launcher_source(name)
+        compile(data, name, 'exec')
+        (launcher / name).write_bytes(data)
+    print(f'ALLMA {version}, {len(entries)} files, index {hashlib.sha256(metadata).hexdigest()}')
+
+
+if __name__ == '__main__':
+    prepare()

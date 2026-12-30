@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
+from .memory_evidence import user_report
 import unicodedata
 
 from . import dialogue_situation, transfer_roles
@@ -71,7 +72,7 @@ _ADDITIVE_ADVERSE = re.compile(
     r"\b(?:(?:mi|ci) mancava (?:solo|proprio|anche)|just what i needed|lo que me faltaba|"
     r"il ne manquait plus que)\b", re.I,
 )
-_EXPOSURE = re.compile(r"\b(?:vento|freddo|gel[oa]|cold|draught|draft|wind|viento|frío|froid|vent)\b", re.I)
+_EXPOSURE = re.compile(r"\b(?:vento|freddo|gel[oa]|sto gelando|cold|freezing|draught|draft|wind|viento|frío|froid|vent)\b", re.I)
 _AIR_OBJECT = r'\b(?:(?P<window>finestr[ae]|windows?|ventanas?|fenêtres?)|(?P<door>port[ae]|doors?|puertas?|portes?))\b'
 _AIR_TARGET = re.compile(_AIR_OBJECT, re.I)
 _OPENING = re.compile(
@@ -233,7 +234,7 @@ _TASK_VERB = re.compile(
 def _speaker_turns(history):
     """The speaker's own reports, never an assistant inference or a tool result."""
     return [row.content.strip() for row in history[-10:]
-            if row.role == 'user' and row.content.strip()]
+            if user_report(row) and row.content.strip()]
 
 
 _LINKED_NEED = re.compile(r"\b(?:ancora|sempre|tuttora|still|again)\b",re.I)
@@ -251,7 +252,13 @@ _MAKING_SOUND = re.compile(
     r"\b(?:sto (?:usando|facendo|suonando|ascoltando)|uso|faccio|tengo|ho|suono|ascolto|"
     r"i(?:['’]m| am) (?:playing|using|drilling|making)|i (?:play|use|make))\b"
     r"[^.!?;]{0,40}$",re.I)
+_PERSONAL_LOCATION = re.compile(
+    r"^(?:sono (?:stat[oa]|andat[oa]|tornat[oa]) (?:in|al|alla|a|dal|dalla) |"
+    r"(?:(?:il |la )?mi[oa] [\w’' -]{2,68} è (?:in |nel |nella |sul |sulla |dietro |sotto )|"
+    r"my [\w’' -]{2,68} is (?:in |on |under |behind ))|i (?:went to|was at) )", re.I)
 _TIMED_REPORT = re.compile(
+    r"\b(?:con )?\w+ (?:minuti?|or[ae]|giorn[oi]|settimane?|mes[ei]) di (?:ritardo|anticipo)\b|"
+    r"\b\w+ (?:minutes?|hours?|days?|weeks?|months?) (?:late|early)\b|"
     r"\b(?:in ritardo (?:da|di)|ritard[oa] di|in anticipo di|"
     r"late by|delayed by|overdue by)\s+\w+\s+(?:minut\w*|or[ae]|giorn\w*|settimane?|mes[ei]|"
     r"seconds?|hours?|days?|weeks?|months?)\b",re.I)
@@ -434,6 +441,8 @@ def chat_focus(thread, request, history, reports=()):
     # Preserve the event for a later appraisal without soliciting a task.
     if (len(text.split()) <= 24 and not _QUESTION.search(text) and not _EXTENDED_TASK.search(text)
             and (_TIMED_REPORT.search(text) or _DELAYED_GOAL.search(text)
+                 or (not recent and direct_report(request) and _PERSONAL_LOCATION.match(text)
+                     and not re.search(r'\b(?:se|if|forse|maybe|vorrei|please)\b', text, re.I))
                  or (direct_report(request) and _STATE_CHANGE.search(text) and _outcome(text)))):
         return 'story'
     if (thread.owns_event or _PERSONAL.search(text) or ongoing) and not _QUESTION.search(text):
@@ -564,7 +573,7 @@ def _context_facts(thread, act, request, turns, reports):
 
 
 def focus_prompt(thread, act, request, recent, reports, *, language=None):
-    """Compatibility for callers needing just the two prompt fields."""
+    """Legacy two-field interface renders evidence from the listener’s viewpoint."""
     return plan_reply(thread, act, request, recent, reports, language=language)[:2]
 
 
@@ -594,7 +603,7 @@ def _meeting_location(question, evidence):
     return place['where']
 
 
-def plan_reply(thread, act, request, recent, reports, *, language=None):
+def plan_reply(thread, act, request, recent, reports, *, language=None, listener_view=True):
     """Quote bounded user evidence separately from the new turn and its intent."""
     if thread.situation and act == thread.situation.focus:
         return thread.situation.frame(request)
@@ -619,6 +628,16 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
         prompt = ('Confirm the event in second person, preserving the roles.' if english else
                   'Conferma il fatto mantenendo le persone indicate.')
         return prompt, value, view
+    if act == 'reference' and not thread.topic:
+        from .dialogue_grounding import person_span
+        from .dialogue_pragmatics import _recent
+        from .dialogue_perspective import Viewpoint
+        # The same span goes to the generator and to the final verifier.
+        if (source := _recent(recent)) and (span := person_span(source, request)):
+            view = Viewpoint(facts=(source,), english=english, bound_span=span)
+            prompt = ('Identify the person from the statement.' if english else
+                      'Indica chi compie l’azione o prova lo stato descritto.')
+            return prompt, source + '\n' + request, view
     intent = _INTENT[act][int(english)]
     turns = _speaker_turns(recent) if act in ('reference', 'revision', 'tone', 'need') else []
     facts = _context_facts(thread, act, request, turns, reports)
@@ -775,8 +794,8 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
         parts.append(json.dumps(target, ensure_ascii=False))
     elif (act == 'story' and not facts and not actor_pair(request) and not attribution(request)
           and not _QUESTION.search(request) and re.match(r'^(?:ho|sono|io|I|l[’\x27]ho|mi sono|mi sento|mi piace|mi piacciono|preferisco)\b', request, re.I)):
-        # Put a first-person fact in a single frame. If the projection is
-        # uncertain, keep the source verbatim instead of mixing perspectives.
+        # Preserve the listener-oriented projection for evidence consumers.
+        # The model input renderer requests the original speaker instead.
         target = addressed(request, english)
         if not english and target == request and re.match(r"^l[’']ho\b", request, re.I):
             target = re.sub(r"^l([’'])ho\b", r"L\1hai", request, count=1, flags=re.I)
@@ -788,8 +807,10 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
             and not re.search(r"\b(?:detto|riferito|raccontato|citato|scritto|dice)\b",request,re.I)
         )
         if target != request and plain_report:
+            # A user turn must retain the user's pronouns. Listener coordinates
+            # belong in the answer verifier, never in the speaker's message.
             projected_report = True
-            parts.append(json.dumps(target, ensure_ascii=False))
+            parts.append(json.dumps(target, ensure_ascii=False) if listener_view else request)
     elif act == 'story' and not facts and personal_note:
         target = addressed(personal_note, english)
         if target != personal_note:
@@ -906,8 +927,7 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
         if act == 'anecdote' and language in ('it','en',None):
             prompt = ('Share the joke with the person who experienced it.' if english else
                       'Stai allo scherzo con chi ha vissuto la scena, senza inventare il seguito.')
-            if request in parts and direct_report(request):
-                parts[parts.index(request)] = addressed(request, english)
+
         if projected_report and re.search(r'\d', request):
             prompt = ('Summarize the reported details in second person. Preserve each amount.' if english else
                       'Riepiloga i dati in seconda persona mantenendo le quantità esatte.')
@@ -933,11 +953,10 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
                        ' Rispondi con una frase naturale in italiano.')
     if (favorable and not facts and not view.quoted and not view.candidates
             and language in ('it', 'en', None) and not actor_pair(request) and not attribution(request)):
-        # Keep the reporting coordinates of quoted evidence and old events.
-        # For a fresh, personal success present the fact to the model from
-        # its listener's viewpoint, without changing the remembered message.
-        if request in parts and (target := addressed(request, english)) != request:
-            parts[parts.index(request)] = target
+        # Keep the event in the voice that reported it, including in English.
+        if request in parts and addressed(request, english) != request:
+            prompt += (' The good news is the sender’s.' if english else
+                       ' È una buona notizia per chi scrive.')
     if view.quoted and act=='reference' and request not in parts and not any('quote' in note for note in notes):
         parts.append(request)
     if (view.quoted or allocations) and act == 'reference' and _QUESTION.search(request) and len(parts)>1:
@@ -953,20 +972,24 @@ def plan_reply(thread, act, request, recent, reports, *, language=None):
 _STATE_CHANGE = re.compile(
     r"\b(?:(?:ha|hanno) (?:smesso|cessato) di |(?:ha|hanno) (?:ripreso|ricominciato) a |"
     r"(?:si è rimess[oa]|si sono rimess[ei]) a |(?:started|stopped) (?:working|responding)\b|"
-    r"finally works\b)", re.I)
+    r"si (?:è |sono )(?:rott[oaie]|guastat[oaie]|bloccat[oaie])\b|"
+    r"(?:è stat[oa]|sono stat[ie]) (?:riparat[oaie]|sistemat[oaie])\b|"
+    r"(?:broke down|was fixed|were fixed|finally works)\b)", re.I)
 _NEGATIVE_RESULT = re.compile(
+    r"\b(?:non si (?:è|sono) presentat[oaie]|non è (?:arrivat[oa]|venut[oa])|never showed up|"
+    r"didn['’]t show up|a vuoto|invano|per niente|inutilmente|for nothing|in vain)\b|"
     r"\b(?:perd(?:e|ono) (?:acqua|(?:proprio )?(?:su|sul|sui|sull[aoe]|sugli|sopra))|"
     r"(?:è|sono) (?:bucat[oaie]|crepat[oaie]|danneggiat[oaie])|"
     r"(?:is|are|started|keeps?) (?:leaking|cracked|damaged)|sprang a leak)\b|"
     r"\b(?:annullat[oaie]|ho perso|sprecato|smarrit[oa]|distrutt[oa]|guast[oa]|in ritardo|rifiutat[ao]|"
     r"chius[oa] (?:in anticipo|proprio|appena)|inutil\w+|in fila|in coda|"
-    r"si (?:è |sono )?(?:fermat\w+|spaccat\w+|blocc\w+)|saltat[oa]|"
+    r"si (?:è |sono )?(?:fermat\w+|spaccat\w+|blocc\w+|rott[oaie])|saltat[oa]|"
     r"(?:è |sono )?(?:arrivat[oi] |partit[oi] )?con .{1,34} di ritardo|in panne|ho aspettato|ho mancato|(?:perso|mancato) l[’']|"
     r"(?:smesso|cessato) di (?:funzionare|andare|rispondere|avviarsi)|ha ceduto|"
     r"broke|stopped (?:working|responding)|crashed|got stuck|missed|lost|delayed|too late|out of order|let me down)\b",re.I)
 _RESOLUTION = re.compile(
     r"\b(?:evitat[oa]|in orario|in tempo|risolt[oa]|riparat[oaie]|sistemato|salvat[oaie]|"
-    r"puntual[ei]|subito dopo|finalmente (?:ce l|sto bene)|ritrovat[oaie]|"
+    r"intatt[oaie]|intact|puntual[ei]|subito dopo|finalmente (?:ce l|sto bene)|ritrovat[oaie]|"
     r"sono riuscit[oa]|è andat[oa] bene|esattamente (?:quando|come)|"
     r"(?:ripreso|ricominciato|rimess[oa]) a (?:funzionare|andare|rispondere|avviarsi)|"
     r"recovered|started (?:working|responding)|made it|saved|on time|fixed|finally works|avoided|just in time)\b",re.I)
@@ -974,6 +997,8 @@ _BLOCKED_OUTCOME = re.compile(
     r"\b(?:non (?:è|sono|ha|ho|si è|hanno)|mai|non ancora|never|not|isn[’']t|wasn[’']t)"
     r"(?:\s+\w+){0,2}\s*$",re.I)
 _ACCENT = re.compile(
+    r"(?:^|[.!;,?…]\s*)(?:ne è (?:davvero |proprio )?valsa (?:proprio |davvero )?la pena|"
+    r"(?:totally |well )?worth (?:it|the trip))\s*[.!…]*$|"
     r"(?:^|[.!;,?…]\s*)(?:che (?:tempismo|puntualità|fortuna|bravura|organizzazione|efficienza|servizio|genio|successo|rapidità)|"
     r"(?:just |so )?(?:perfect|great|brilliant|wonderful|lovely|fantastic|amazing|awesome)|"
     r"un (?:vero )?genio|benissimo|ottim[oa]|perfett[oa]|splendid[oa]|fantastic[oa]|magnific[oa]|spettacol(?:o|are)|che bell[oa]|impeccabile|"
@@ -990,10 +1015,23 @@ _GOAL = re.compile(
     r"concentr\w+|studiare|interview|meeting|need|trying|record|focus|study)\b",re.I)
 
 
+_VISUAL_GOAL = re.compile(r"\b(?:per (?:vedere|guardare|osservare|fotografare|ammirare)|"
+                          r"to (?:see|watch|photograph|admire))\b", re.I)
+_OBSCURED = re.compile(r"\b(?:nebbia (?:fitta|densa)|visibilità (?:zero|nulla)|non si vedeva (?:nulla|niente)|"
+                       r"(?:dense|thick) fog|zero visibility|couldn['’]t see (?:anything|a thing))\b", re.I)
+
+
 def _outcome(event):
     """Use the last realized outcome; a prevented loss isn't a loss."""
     good = list(_RESOLUTION.finditer(event))
     bad = list(_NEGATIVE_EVENT.finditer(event)) + list(_NEGATIVE_RESULT.finditer(event))
+    # Weather alone says nothing about enjoyment. Look for an obstructed
+    # goal, not an adjective attached to the praise or to the speaker.
+    if goal := _VISUAL_GOAL.search(event):
+        if obstacle := _OBSCURED.search(event, goal.end()):
+            if re.search(r"\b(?:ma|però|ho trovato|c'era|but|found|instead|only|there was)\b",
+                         event[goal.end():obstacle.start()], re.I):
+                bad.append(obstacle)
     good = [item for item in good if not _BLOCKED_OUTCOME.search(event[max(0,item.start()-25):item.start()])]
     bad = [item for item in bad if not re.search(
         r"\b(?:non|evitato di|senza|didn't|never|did not)\s+(?:(?:ho|ha|hanno|hai|abbiamo|avete|have|has) )?$",
@@ -1065,7 +1103,7 @@ class ConversationThread:
         previous_reply = history[-1].content if history and history[-1].role == 'assistant' else ''
         topic, language = _topic(text)
         newest_users = [row.content.strip() for row in reversed(history[-_MAX_HISTORY_FOR_CARRY:])
-                        if row.role == 'user']
+                        if user_report(row)]
         prior_question = ''
         if not topic and _ELLIPSIS.match(text):
             for previous in newest_users:
@@ -1078,14 +1116,14 @@ class ConversationThread:
         if _SIGNED_REQUEST.match(text) or topic:
             return cls(topic=topic, prior_question=prior_question, language=language)
         if text == message.strip() and transfer_roles.is_statement(text):
-            prior = (row.content.strip() for row in history[-24:] if row.role == 'user')
+            prior = (row.content.strip() for row in history[-24:] if user_report(row))
             state = transfer_roles.parse([*prior, text])
             if state and transfer_roles.unambiguous(state):
                 return cls(cue='revision' if _AMEND.search(text) else 'story',
                            transfer=(state, 'final' if state.final else 'initial'))
         if newest_users and text == message.strip() and text.endswith('?'):
             transfer = transfer_roles.identify(text, (row.content.strip() for row in history[-24:]
-                                                     if row.role == 'user'))
+                                                     if user_report(row)))
             if transfer:
                 return cls(cue='reference', transfer=transfer)
         additive = bool(_ADDITIVE_ADVERSE.search(text))
@@ -1191,7 +1229,7 @@ class ConversationThread:
         scope = _words(self.topic)
         for index in range(len(history) - 1, max(-1, len(history) - 13), -1):
             row = history[index]
-            if row.role != 'user':
+            if not user_report(row):
                 continue
             if (self.prior_question and row.content == self.prior_question
                     or scope <= _words(row.content)):

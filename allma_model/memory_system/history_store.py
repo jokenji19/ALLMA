@@ -266,7 +266,7 @@ class HistoryStore:
         """Resolve small search candidates against this authoritative snapshot."""
         from datetime import datetime
         from allma_model.core.history_projection import source_token
-        from allma_model.core.autobiographical_identity import delivery_visible
+        from allma_model.utils.memory_evidence import usable_record
         result=[]
         for item in records:
             token=source_token(item.get('source_key'))
@@ -281,9 +281,7 @@ class HistoryStore:
                     conversation=self._decode_page('conversations',candidate,raw)
                     if conversation['id']==row['conversation_id']:owners.add(candidate)
                 owner=next(iter(owners)) if len(owners)==1 else None
-            if (owner!=user_id or row['role']!='user' or metadata.get('is_valid') is False
-                    or metadata.get('revoked') is True or metadata.get('status') in ('revoked','superseded')
-                    or not delivery_visible(metadata) or item.get('content')!=row['content']
+            if (owner!=user_id or row['role']!='user' or not usable_record(metadata, 'user', owner) or item.get('content')!=row['content']
                     or item.get('timestamp')!=datetime.fromisoformat(row['timestamp']).isoformat()):
                 continue
             result.append({**item,'metadata':{**metadata,'role':row['role'],

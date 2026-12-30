@@ -64,6 +64,9 @@ def _lazy_init_subconscious():
     Inizializza il minimo indispensabile del motore ALLMA per girare in Background
     senza causare OOM (Out of Memory) crash al sistema operativo.
     """
+    if autoclass is not None and 'ANDROID_PRIVATE' in os.environ:
+        from runtime_loader import activate
+        activate(autoclass('org.kivy.android.PythonService').mService)
     from allma_model.memory_system.conversational_memory import ConversationalMemory
     from allma_model.core.event_bus import EventBus
     from allma_model.llm.mobile_gemma_wrapper import MobileGemmaWrapper

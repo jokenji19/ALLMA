@@ -357,9 +357,11 @@ class CognitiveBenchmark:
                             if (not fixtures or not 1 <= len(fixtures) <= 8
                                     or any(not isinstance(text, str) or not text.strip() or len(text) > 240 for text in fixtures)):
                                 raise ValueError('Invalid synthetic memory fixture')
+                            # Simulate the input boundary only in the isolated benchmark.
+                            # Production retrieval never needs an exception for synthetic sources.
                             for text in fixtures:
                                 self.brain.conversational_memory.store_message(user+':earlier', text,
-                                    {'source':'synthetic_benchmark_fixture'}, 'user', user)
+                                    {'source':'user_statement', 'benchmark_fixture':True}, 'user', user)
                         seed = question.get('pair_seed', self.seed+question.get('seed_offset',idx*100))+step_idx
                         conversation=user
                         if self.profile=='personality_feedback':

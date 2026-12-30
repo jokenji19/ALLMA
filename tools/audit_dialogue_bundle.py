@@ -1,27 +1,30 @@
 """Read-only inventory of the Android bundle. Run from repository root."""
 import ast
-import base64
+import sys
 import collections
 import hashlib
-import io
 import json
 from pathlib import Path
-import re
 import zipfile
 
 
 def audit():
-    source = Path("main.py").read_text()
-    blob = re.search(r'ZIP_DATA = "([^"]+)"', source)[1]
-    archive = zipfile.ZipFile(io.BytesIO(base64.b64decode(blob)))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pack_brain import BUILD, EARLY
+    prepare_file = BUILD / 'runtime.zip'
+    if not prepare_file.is_file():
+        raise ValueError('Run python3 pack_brain.py before auditing Android inputs')
+    archive = zipfile.ZipFile(prepare_file)
     assert archive.testzip() is None
     entries = {}
     refs = collections.Counter()
     duplicates = collections.defaultdict(list)
-    for info in archive.infolist():
-        path = info.filename
+    index = json.loads((BUILD / 'index.json').read_text())
+    for path in archive.namelist() + sorted(EARLY):
         assert path not in entries and not Path(path).is_absolute() and ".." not in Path(path).parts
-        data = archive.read(info)
+        data = Path(path).read_bytes() if path in EARLY else archive.read(path)
+        if index[path] != hashlib.sha256(data).hexdigest():
+            raise ValueError(f'Runtime index differs from {path}')
         file = Path(path)
         status = "missing" if not file.is_file() else "same" if data == file.read_bytes() else "changed"
         row = entries[path] = dict(size=len(data), source=status)
@@ -43,6 +46,9 @@ def audit():
                     repeated.extend(k for k,v in names.items() if v > 1)
             refs.update(i.split(".")[-1] for i in imports)
             row.update(imports=sorted(imports), repeated=repeated)
+    archive.close()
+    if set(index) != set(entries):
+        raise ValueError("Missing or unexpected runtime data")
     for path, row in entries.items():
         if "imports" in row:
             row["static_name_hits"] = refs[Path(path).stem]

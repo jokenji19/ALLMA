@@ -20,6 +20,7 @@ import zipfile
 
 from .persistence import atomic_write_json,preserve_invalid_file,sync_directory
 from .runtime_storage import STATE_FILES
+from . import device_backup
 
 VERSION=1
 MAX_FILE=512*1024**2
@@ -121,7 +122,7 @@ def verify_archive(archive,destination=None,*,primary='allma.db',cancel_event=No
     """
     check_cancel(cancel_event)
     permitted=set(ALLOWED)-{'allma.db'}|{primary}
-    with zipfile.ZipFile(archive) as zipped:
+    with device_backup.readable(archive, lambda: check_cancel(cancel_event)) as plain, zipfile.ZipFile(plain) as zipped:
         infos=zipped.infolist()
         names=[i.filename for i in infos]
         if len(infos)>MAX_FILES or len(names)!=len(set(names)) or 'manifest.json' not in names:
@@ -205,9 +206,13 @@ class StateBackups:
         with self._guard:
             self.lock=self._locks.setdefault(str(self.directory),threading.RLock())
 
+    def _copies(self):
+        for suffix in ('zip', 'local'):
+            yield from self.directory.glob('backup-*.' + suffix)
+
     def _index(self):
         if not self.catalog.exists():
-            existing=list(self.directory.glob('backup-*.zip')) if self.directory.exists() else []
+            existing=list(self._copies()) if self.directory.exists() else []
             if existing:
                 raise BackupError('Indice dei backup da recuperare; le copie esistenti sono conservate')
             return {'version':1,'counter':0,'enabled':True,'entries':[]}
@@ -218,7 +223,7 @@ class StateBackups:
                 raise ValueError('Invalid backup catalog')
             for entry in data['entries']:
                 if (not isinstance(entry,dict) or not isinstance(entry.get('id'),str)
-                        or re.fullmatch(r'backup-[0-9]{16,}-[a-f0-9]{32}\.zip',entry['id']) is None
+                        or re.fullmatch(r'backup-[0-9]{16,}-[a-f0-9]{32}\.(?:zip|local)',entry['id']) is None
                         or type(entry.get('sequence')) is not int or not 0<entry['sequence']<=data['counter']
                         or not isinstance(entry.get('created'),str)
                         or datetime.fromisoformat(entry['created']).tzinfo is None
@@ -311,9 +316,12 @@ class StateBackups:
             files=[name for name in self.allowed if name in signature]
             if not files:raise BackupError('Non ci sono ancora dati persistenti da copiare')
             size=sum(value[0] for value in signature.values())
-            if size>MAX_TOTAL or shutil.disk_usage(self.directory).free<size*2+16*1024**2:
+            protected = device_backup.enabled()
+            required = size * (4 if protected else 2) + 16 * 1024**2
+            if size > MAX_TOTAL or shutil.disk_usage(self.directory).free < required:
                 raise BackupError('Spazio insufficiente per una nuova copia sicura; le copie precedenti restano disponibili')
-            identifier=f"backup-{index['counter']+1:016d}-{uuid.uuid4().hex}.zip"
+            suffix = 'local' if protected else 'zip'
+            identifier=f"backup-{index['counter']+1:016d}-{uuid.uuid4().hex}.{suffix}"
             final=self.directory/identifier
             manifest={'version':VERSION,'primary_database':self.primary,'created':datetime.now(timezone.utc).isoformat(),
                       'files':{},'excluded':['model_weights','code','derived_vector_cache','benchmark_reports']}
@@ -344,6 +352,11 @@ class StateBackups:
                     verify_archive(archive,primary=self.primary,cancel_event=cancel_event)
                     check_cancel(cancel_event)
                     with archive.open('rb') as reader:os.fsync(reader.fileno())
+                    if protected:
+                        sealed = staging / identifier
+                        device_backup.seal(archive, sealed, lambda: check_cancel(cancel_event))
+                        check_cancel(cancel_event)
+                        archive = sealed
                     os.replace(archive,final);sync_directory(self.directory)
                 entry={'id':identifier,'sequence':index['counter']+1,'created':manifest['created'],
                        'sha256':file_digest(final),'bytes':final.stat().st_size,
@@ -384,8 +397,8 @@ class StateBackups:
             self._prepare()
             if self.catalog.exists():preserve_invalid_file(self.catalog)
             entries=[];rejected=0
-            for path in self.directory.glob('backup-*.zip'):
-                match=re.fullmatch(r'backup-([0-9]{16,})-[a-f0-9]{32}\.zip',path.name)
+            for path in self._copies():
+                match=re.fullmatch(r'backup-([0-9]{16,})-[a-f0-9]{32}\.(?:zip|local)',path.name)
                 if not match or path.is_symlink():continue
                 try:
                     manifest=verify_archive(path,primary=self.primary)
@@ -412,8 +425,8 @@ class StateBackups:
 
     def export(self,target,password):
         from .backup_crypto import encrypt_backup
-        with self.lock:
-            source=self.latest();verify_archive(source,primary=self.primary)
+        with self.lock, device_backup.readable(self.latest()) as source:
+            verify_archive(source,primary=self.primary)
             return encrypt_backup(source,target,password)
 
     def stage_encrypted_restore(self,archive,password):

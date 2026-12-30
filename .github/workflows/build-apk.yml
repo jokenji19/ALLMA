@@ -28,6 +28,12 @@ jobs:
           sudo apt-get install -y xvfb libgl1 libegl1 tesseract-ocr
           python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r requirements-ci.txt
+      - name: Verify release metadata and Android inputs
+        run: |
+          python pack_brain.py
+          python tools/audit_dialogue_bundle.py > /tmp/allma-runtime.json
+          python tools/audit_module_connections.py --check /tmp/allma-imports.json
+          git diff --exit-code -- main.py service.py runtime_loader.py
       - name: Run isolated offline tests
         run: xvfb-run -a python tools/run_tests.py --batch-size 48 --timeout 240 --output test-results
       - name: Check JavaScript
@@ -95,9 +101,6 @@ jobs:
 
       - name: Build APK with Docker (Official Kivy Image)
         run: |
-          # Regenerate the embedded sources before compiling the APK.
-          python3 pack_brain.py
-
           # Reuse the runner's provisioned SDK with the project versions.
           # A fresh SDK lets Buildozer select newer tools and prompt for licenses.
           runner_sdk="${ANDROID_HOME:?Android SDK missing from GitHub runner}"

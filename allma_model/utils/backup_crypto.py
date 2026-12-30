@@ -100,7 +100,7 @@ def _record_aad(header,index,final):
     return header+struct.pack('>I?',index,final)
 
 
-def _process(source,target,password,*,decrypt=False,factory=cipher_factory):
+def _process(source,target,password,*,decrypt=False,factory=cipher_factory,check=None):
     source,target=Path(source),Path(target)
     if source.resolve()==target.resolve():
         raise BackupCryptoError('Origine e destinazione devono essere diverse')
@@ -139,10 +139,12 @@ def _process(source,target,password,*,decrypt=False,factory=cipher_factory):
                 encoded=json.dumps(header,sort_keys=True,separators=(',',':')).encode()
                 writer.write(MAGIC+struct.pack('>I',len(encoded))+encoded)
             aad=MAGIC+encoded
+            if check:check()
             key=hashlib.pbkdf2_hmac('sha256',encoded_password,salt,ITERATIONS,32)
             backend=factory(key)
             remaining,index=header['size'],0
             while remaining:
+                if check:check()
                 size=min(CHUNK,remaining)
                 nonce=prefix+struct.pack('>I',index)
                 if decrypt:

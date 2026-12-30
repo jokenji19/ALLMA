@@ -282,12 +282,24 @@ def valid_sentence_count(text, count):
     return not count or sentence_count(text) == count
 
 
-def complete_sentence_prefix(text, count):
+_CHAT_PARAGRAPH = re.compile(r'[ \t]*\r?\n[ \t]*\r?\n\s*(?:\*\*|__|#{1,6}[ \t]+)?(\S)')
+
+
+def complete_sentence_prefix(text, count, *, informal=False):
     """Find a complete plain-prose answer once a following sentence starts."""
     for boundary in _PLAIN_SENTENCE_BREAK.finditer(mask_inline_technical(text)):
+        end = boundary.start('next')
         if not boundary['next'].isupper():
-            continue
-        prefix = text[:boundary.start('next')].rstrip()
+            # A new Markdown paragraph can start with emphasis or a heading.
+            # Keep any closing emoji. Never infer a break from an unfinished
+            # marker, a list, a code fence or an inline change of emphasis.
+            if not informal:
+                continue
+            end = skip_graphic_prefix(text, len(text[:end].rstrip()))
+            paragraph = _CHAT_PARAGRAPH.match(text, end)
+            if not paragraph or not paragraph[1].isupper():
+                continue
+        prefix = text[:end].rstrip()
         # A second capital inside a quotation or strong emphasis is not a
         # new reply. Keep the closing marks in the final, visible sentence.
         if (prefix.count('"') % 2 or prefix.count('**') % 2 or prefix.count('__') % 2

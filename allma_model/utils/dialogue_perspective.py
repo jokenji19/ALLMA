@@ -44,7 +44,7 @@ _SECOND = dict(
         "gestisco/gestisci sistemo/sistemi chiedo/chiedi ordino/ordini ritiro/ritiri "
         "cerco/cerchi organizzo/organizzi torno/torni lascio/lasci incontro/incontri "
         "registro/registri cucino/cucini chiudo/chiudi controllo/controlli firmo/firmi carico/carichi "
-        "perdo/perdi sento/senti vedo/vedi apro/apri rispondo/rispondi"
+        "perdo/perdi sento/senti vedo/vedi apro/apri rispondo/rispondi mangio/mangi dormo/dormi"
     ).split()
 )
 _SUBJECT = re.compile(r"\b(?:io|mi (?:piace|piacciono)|" + "|".join(_SECOND) + r")\b", re.I)
@@ -62,12 +62,12 @@ _INFLECT = {
 _ENGLISH = re.compile(r"\b(?:i|my|me|myself|mine)\b", re.I)
 _REPLY = {
     "i": "you",
+    "i'm": "you're",
+    "i’m": "you’re",
     "me": "you",
     "myself": "yourself",
     "my": "your",
     "mine": "yours",
-    "am": "are",
-    "was": "were",
 }
 
 
@@ -402,12 +402,19 @@ def addressed(clause, english=False):
 
     def inflect(m):
         word = m[0]
+        if english and word.casefold() in ('was', 'am'):
+            # A possessive is not a subject. Only agreement with the
+            # first-person speaker can change the auxiliary.
+            if re.search(r"\bi\s+$", clause[:m.start()], re.I):
+                return 'were' if word.casefold() == 'was' else 'are'
+            return word
         if word.casefold() not in forms:
             return word
         new = forms[word.casefold()]
         return new.capitalize() if m.start() == 0 and word[0].isupper() else new
 
-    return re.sub(r"\b[^\W\d_]+\b", inflect, clause)
+    pattern = r"\b(?:[iI]['’][mM]|[^\W\d_]+)\b" if english else r"\b[^\W\d_]+\b"
+    return re.sub(pattern, inflect, clause)
 
 
 # Strict subject + auxiliary + participle match. The rest of the clause
@@ -467,10 +474,44 @@ def reorient_account(report, answer):
     return ''
 
 
+# An affirmative and a negative assertion can be compared without
+# interpreting their object only when every other word matches. Use one
+# independent third-person statement with no speaker-dependent references.
+_NAMED_ASSERTION = re.compile(
+    r"(?P<actor>[A-ZÀ-Þ][a-zà-ÿ]{1,28}|(?i:(?:il|la|lo|i|gli|le|the) [a-zà-ÿ]+)) "
+    r"(?:(?P<it>non )?(?P<it_aux>ha|hanno|è|sono|era|aveva|sta) |"
+    r"(?P<en_aux>is|was|were|has|had|have|are) (?P<en>not )?)(?P<detail>[^,;:.!?\n]{2,190})")
+_DEICTIC_OR_QUALIFIED = re.compile(
+    r"\b(?:io|tu|voi|noi|mi|ti|ci|vi|me|te|mio|mia|tuo|tua|miei|tuoi|mie|tue|"
+    r"mai|solo|anche|che|e|o|secondo|nessun\w*|niente|né|quasi|magari|"
+    r"i|you|we|us|my|your|our|only|even|never|also|that|and|or|maybe|almost|nobody)\b", re.I)
+
+
+def _assertion_reversal(report, answer):
+    source = report.strip().rstrip('!.')
+    fact = _NAMED_ASSERTION.fullmatch(source)
+    if not fact or _DEICTIC_OR_QUALIFIED.search(source):
+        return ''
+    detail = fact['detail']
+    if re.search(r"\b(?:non|not)\b|[<>]", detail, re.I):
+        return ''
+    if fact['it_aux']:
+        opposite = ('' if fact['it'] else 'non ') + fact['it_aux']
+    else:
+        opposite = fact['en_aux'] + ('' if fact['en'] else ' not')
+    expected = f"{fact['actor']} {opposite} {detail}"
+    claim = re.sub(r'^(?:no|sì|yes),\s+', '', answer.strip(), flags=re.I).rstrip('!.')
+    if claim.casefold().replace('’', "'") == expected.casefold().replace('’', "'"):
+        return source + '.'
+    return ''
+
+
 def event_conflict(report, answer):
     """Return only an attested event on a direct reversal of polarity."""
     if not report or len(report) > 540 or len(answer) > 800 or _UNCERTAIN_EVENT.search(report):
         return ''
+    if corrected := _assertion_reversal(report, answer):
+        return corrected
     source = _PASSIVE_EVENT.match(report)
     if not source or _PASSIVE_EVENT.search(report, source.end()):
         return ''

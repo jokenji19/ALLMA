@@ -346,3 +346,17 @@ def test_pronominal_handover_keeps_the_earlier_speaker():
     assert situation(question, *reports, 'Ho prestato il disco a Sara.') is None
     assert situation(question, *reports, 'Ho prestato il flauto a Leo.') is None
     assert situation(question, *reports, 'Ora parliamo di altro.') is None
+
+
+@pytest.mark.parametrize('location', ['dietro le quinte', 'sopra la cassa', 'sotto la sedia', 'dietro la siepe'])
+def test_spatial_relations_preserve_actor_and_location(location):
+    report = f'Nora ha lasciato il metro {location}.'
+    assert situation('Chi ha lasciato il metro?', report).value == 'Nora'
+    assert situation('Dove è il metro?', report).value == location
+
+
+@pytest.mark.parametrize('place', ['behind the chair', 'beside the desk', 'in front of the mirror'])
+def test_prepositional_locations_across_languages(place):
+    report = f'Ben left the notebook {place}.'
+    assert situation('Who left the notebook?', report).value == 'Ben'
+    assert situation('Where is the notebook?', report).value == place

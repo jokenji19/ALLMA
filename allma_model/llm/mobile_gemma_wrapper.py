@@ -166,6 +166,9 @@ class MobileGemmaWrapper:
             logging.error('[MobileGemma] Error loading model: %s', error)
             self.llm = None
 
+    supports_reasoning_grace = True
+    supports_reply_openings = True
+
     def prepare_chat(self, messages, budget, reasoning=True):
         return self.prepare_working_chat(messages, budget, reasoning)
 
@@ -274,6 +277,8 @@ class MobileGemmaWrapper:
         native_prompt=False,
         answer_sentence_limit=None,
         use_context_budget=False,
+        reasoning_grace=0,
+        reply_openings=(),
     ) -> str:
         """
         Genera testo dato un prompt.
@@ -405,6 +410,16 @@ class MobileGemmaWrapper:
                 self.last_generation['prompt_tokens'] = prompt_count
 
                 context_limit = self.n_ctx if use_context_budget and native_prompt else None
+                if reasoning_grace and native_prompt and thought_budget and prompt.rstrip().endswith('<think>'):
+                    # Additional capacity must come from unused positions, never
+                    # from dropping turns or reducing the planned answer.
+                    free = self.n_ctx - prompt_count - max_tokens - PROMPT_MARGIN
+                    reasoning_grace = max(0, min(8, int(reasoning_grace), free))
+                    if context_limit is None:
+                        max_tokens += reasoning_grace
+                        self.last_generation['max_tokens'] = max_tokens
+                else:
+                    reasoning_grace = 0
                 if context_limit is not None:
                     self.last_generation.update(planned_completion=max_tokens, budget_source='native_window',
                                                 context_tokens=context_limit)
@@ -455,7 +470,9 @@ class MobileGemmaWrapper:
                     output = bounded_completion(generation_llm, prompt, llm_kwargs, thought_budget,
                                                 callback, cancel_event, allow_repetition=allow_repetition,
                                                 answer_grammar=grammar, answer_sentence_limit=answer_sentence_limit,
-                                                prompt_token_ids=native_tokens, context_limit=context_limit)
+                                                prompt_token_ids=native_tokens, context_limit=context_limit,
+                                                reasoning_grace=reasoning_grace, reply_openings=reply_openings,
+                                                reuse_spare_tokens=native_prompt)
                     self.last_generation.update(output['budget_meta'])
                     if opencl and native_prompt:
                         self.last_generation['opencl_reused_tokens'] = generation_llm.reused_tokens

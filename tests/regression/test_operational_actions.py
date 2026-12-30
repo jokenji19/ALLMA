@@ -86,3 +86,44 @@ def test_tfidf_scope_and_role_checked(tmp_path):
     core.conversational_memory.retrieve_relevant_context=Mock(return_value=[(.8,make('other','user')),
         (.7,make('u','assistant')),(.6,make('u','user'))])
     assert len(retrieve_user_memory(core.conversational_memory,'u','x'))==1
+
+
+def test_scoped_retrieval_rechecks_even_a_backend_ignoring_the_filter(tmp_path):
+    core = setup(tmp_path, [
+        record('other', conversation_id='a'), record('unknown'),
+        record('local', conversation_id='b'), record('revoked', conversation_id='b', revoked=True),
+    ])
+    records, result = memory_step(core, 'u', 'walk', {}, conversation_id='b')
+    assert [r['content'] for r in records] == ['local']
+    assert core.conversational_memory.vector_engine.search.call_args.kwargs['conversation_id'] == 'b'
+    assert result['record_count'] == 1
+
+
+@pytest.mark.parametrize('message, expected', [
+    ('Il mio pacco è arrivato con due giorni di ritardo.', False),
+    ('Ricordi cosa ti ho detto in questa chat?', False),
+    ('I lost my keys yesterday.', False),
+    ('Do you remember where I left my coat?', True),
+    ('Quale corso mi aveva aiutato?', True),
+    ('Come faccio a lavare la mia maglia?', False),
+    ('Nella conversazione precedente come si chiamava la mostra?', True),
+    ('Mi ricordi che cosa ti avevo raccontato?', True),
+    ('Secondo te cosa voleva dirmi?', False),
+])
+def test_archive_requires_a_recall_intent(message, expected):
+    from allma_model.utils.memory_evidence import requests_archive
+    assert requests_archive(message) is expected
+
+
+@pytest.mark.parametrize('message, expected', [
+    ('Dove si trova quello che utilizzo per disegnare?', True),
+    ('Dov’è la mia giacca?', True),
+    ('Where is the thing I use to paint?', True),
+    ('Where can I buy something to draw with?', False),
+    ('Dove posso acquistare qualcosa che mi ripari dalla pioggia?', False),
+    ('Dove ho detto che è la mia giacca in questa chat?', False),
+    ('Traduci «Dove si trova quello che uso per disegnare?»', False),
+])
+def test_descriptions_of_owned_objects_allow_recall(message, expected):
+    from allma_model.utils.memory_evidence import requests_archive
+    assert requests_archive(message) is expected
