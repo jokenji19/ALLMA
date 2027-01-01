@@ -35,4 +35,12 @@ Prima di disinstallare, azzerare i dati o cambiare dispositivo, esporta una copi
 
 ## Collaudo
 
+La suite di regressione è un controllo parziale. Per ripetere anche gli altri test offline di GitHub, usa Python 3.11 con le dipendenze di `requirements-ci.txt` e la stessa configurazione del [workflow Android](.github/workflows/build-apk.yml). Su Linux senza schermo anteponi `xvfb-run -a` al comando.
+
+```bash
+python3.11 tools/run_tests.py --batch-size 48 --timeout 240 --output test-results
+```
+
+Controlla il riepilogo in `test-results/summary.json`. GitHub esegue separatamente la prova del modello emotivo.
+
 Per il confronto registra modello, acceleratore, temperatura di campionamento, stato termico e budget di ragionamento. Confronta gli stessi dialoghi in cronologie isolate, misura il tempo dall’invio al primo testo visibile e quello al completamento. Esamina separatamente correttezza, risposte interrotte, ripetizioni e scambi di persona. Genera le prove inedite dopo aver fissato le sorgenti. Conserva le attese fuori dall’app.

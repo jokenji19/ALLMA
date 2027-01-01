@@ -72,9 +72,8 @@ def test_binding_survives_review_without_a_second_parse(monkeypatch):
     assert ambiguous.reference.span is None
 
 
-def fake_package(content=b'first', extra=None):
+def fake_package(content=b'first'):
     files = {'allma_model/ui/app_entry.py':content}
-    files.update(extra or {})
     output = io.BytesIO()
     with zipfile.ZipFile(output,'w') as archive:
         for name,value in files.items():
@@ -112,8 +111,16 @@ def test_runtime_cache_is_atomic_verified_and_shared(tmp_path):
 
 @pytest.mark.parametrize('name', ['../a','/a','a//b','./b','a/../b','a\\b',''])
 def test_bad_names_are_never_extracted(name,tmp_path):
-    with pytest.raises(ValueError):
-        runtime_loader.install(fake_package(extra={name:b'bad'})[0],tmp_path)
+    # A ZIP writer may reject the empty name before the loader sees it.
+    # A malformed index must be rejected before *any* archive is read.
+    package, bodies = fake_package()
+    index = json.loads(bodies['assets/allma/index.json'])
+    index[name] = hashlib.sha256(b'bad').hexdigest()
+    bodies['assets/allma/index.json'] = json.dumps(index).encode()
+    del bodies['assets/allma/runtime.zip']
+    with pytest.raises(ValueError, match='Invalid runtime path'):
+        runtime_loader.install(package, tmp_path)
+    assert not list(tmp_path.iterdir())
 
 
 def test_build_metadata_and_runtime_list():
