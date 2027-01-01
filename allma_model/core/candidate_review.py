@@ -47,6 +47,11 @@ class CandidateReview:
 
     def project(self, candidate, stopped):
         projection = project_answer(candidate, self.message, continuity=self.continuity, draft=self.wants_draft)
+        if (self.focus == 'story' and self.social_reply and self.delivery_mode == 'complete'
+                and stopped == 'stop' and not self.bound_span and not self.pipeline_error
+                and not self.required_complete and not self.wants_draft):
+            from allma_model.utils.dialogue_output import story_projection
+            projection = story_projection(projection, self.message)
         text = projection.text
         if (text and self.account and self.pragmatic and stopped == 'stop'
                 and (frame := getattr(self.continuity, 'generation_frame', None))):

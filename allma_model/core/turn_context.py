@@ -68,8 +68,8 @@ class TurnContext:
                 if account.quoted:
                     system += ' ' + account.direction()
                 elif not self.reading and not re.search(r'\d', message) and not view.quoted:
-                    system = ('Respond to one specific detail with a warm, natural English sentence.'
-                              if english else 'Reagisci a un dettaglio concreto con una frase spontanea, come tra amici.')
+                    system = ('You are listening to a friend. React to one detail they just shared.'
+                              if english else 'Ascolta chi si confida con te. Reagisci con calore a un dettaglio concreto.')
                     system += ' ' + account.direction()
         # A compact frame replaces the ordinary chat history, including
         # the assistant identity. Restore the listener role explicitly.

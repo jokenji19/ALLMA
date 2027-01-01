@@ -137,6 +137,43 @@ class Projection:
                 'factual_verification': False}
 
 
+_EDITORS_NOTE = re.compile(
+    r"(?im)^[ \t]*\*{0,2}(?:nota|note|notes|commento|commentary)\*{0,2}:\*{0,2}[ \t]*"
+    r"(?:ho (?:interpretato|formulato|scelto)|i (?:interpreted|chose|phrased)|"
+    r"la (?:mia )?risposta (?:è stata|mantiene|rispetta)|this (?:answer|response) (?:uses|follows))\b"
+)
+_CHAT_CAPTION = re.compile(r"^\s*\*{2}(?:commento|comment|risposta|reply|response)(?:\*\*:|:\*\*)\s*", re.I)
+
+
+def story_projection(projection, request):
+    """Keep the original reaction, excluding a labelled explanation of its composition.
+
+    Called on complete conversational turns only. Never turn a plan without
+    a reply into a delivered message, or alter quoted text and examples.
+    """
+    text = projection.text
+    if (not text or _REQUESTS_ANALYSIS.search(request) or requested_contract(request) is not None
+            or re.search(r'[\x60«»“”"]|\b(?:nota|note|notes|commento|comment)\b', request, re.I)
+            or '\x60' in text):
+        return projection
+    removed = []
+    if match := _EDITORS_NOTE.search(text):
+        prefix = text[:match.start()].rstrip()
+        if prefix and prefix[-1] in '.!?»”"' and prefix.count('"') % 2 == 0:
+            removed.append(text[match.start():])
+            text = prefix
+    if (caption := _CHAT_CAPTION.match(text)) and text[caption.end():].strip():
+        removed.append(caption[0])
+        text = text[caption.end():]
+    if text.startswith(request + '\n') and (reply := text[len(request):].strip()):
+        removed.append(request)
+        text = reply
+    if not removed:
+        return projection
+    fingerprints = tuple(hashlib.sha256(part.encode()).hexdigest() for part in removed)
+    return Projection(text, projection.removed + fingerprints, projection.reasons + ('conversation_scaffold',))
+
+
 def message_draft(request):
     from .conversation_language import conversation_text
     return bool(_DRAFT_REQUEST.search(conversation_text(request)))

@@ -134,3 +134,40 @@ def test_free_story_uses_one_generation_and_keeps_model_contribution(core):
     assert first in payload and line in payload
     assert 'Berlin' not in str(engine.messages)
     assert 'costume' not in engine.messages[0]['content']
+
+
+@pytest.mark.parametrize('lead,body,aside', [
+    ('**Commento:** ', 'Che soddisfazione!', '**Note:** Ho interpretato il tuo messaggio come un saluto.'),
+    ('**Reply:** ', 'How did that feel?', 'Note: I chose to answer this way.'),
+])
+def test_story_keeps_generated_words_and_audits_only_editing_scaffolding(lead, body, aside):
+    from allma_model.utils.dialogue_output import Projection, story_projection
+    result = story_projection(Projection(lead + body + '\n\n' + aside), 'I finished my project.')
+    assert result.text == body
+    assert len(result.removed) == 2 and result.reason == 'conversation_scaffold'
+    assert aside not in str(result.audit())
+
+
+@pytest.mark.parametrize('message,text', [
+    ('Spiegami la tua risposta.', 'Hai ragione.\nNota: domani è festa.'),
+    ('Scrivi una nota per Luca.', 'Buongiorno.\nNota: Ho scelto la prima proposta.'),
+    ('Traduci questo testo.', '**Commento:** Ho una penna.'),
+    ('Mi ha detto «brava».', 'Va bene.\nNota: Ho interpretato la storia.'),
+    ('Mi sono divertito.', 'Una citazione.\n«Nota: Ho interpretato la parte del re.»'),
+    ('Sono contenta.', 'Bella notizia!\nNota: Gli ingressi aprono alle cinque.'),
+    ('Sono contenta.', 'Sono proprio felice per te.'),
+])
+def test_real_notes_quotations_and_explicit_requests_survive(message, text):
+    from allma_model.utils.dialogue_output import Projection, story_projection
+    assert story_projection(Projection(text), message) == Projection(text)
+
+
+def test_the_same_reply_is_reviewed_before_it_is_saved(core):
+    session = core.start_conversation('u')
+    engine = core._llm = MemoryProbeEngine('Che soddisfazione!\n\n**Note:** Ho interpretato il tuo messaggio.')
+    engine.binding.reasoning = True
+    engine.generate = Mock(wraps=engine.generate)
+    r = core.process_message('u', session, 'Ho terminato il mio primo corso di falegnameria.')
+    assert r.content == 'Che soddisfazione!'
+    assert core.conversational_memory.messages[-1].content == r.content
+    assert engine.generate.call_count == 1

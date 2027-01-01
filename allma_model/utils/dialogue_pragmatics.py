@@ -166,8 +166,8 @@ class Reading:
             # turns from the live message. A transcript invites continuation
             # in the first person and makes the old topic look current.
             earlier = ' '.join(self.reports[:-1])
-            label = 'Context' if self.english else 'Contesto'
-            payload = f'[{label}: {earlier}]\n{self.reports[-1]}'
+            label = 'Earlier you said' if self.english else 'Avevi detto'
+            payload = f'{label} «{earlier}»\n\n{self.reports[-1]}'
             return self.direction, payload
         style = ('Reply naturally in English to the person telling you this. Stay with their account.'
                  if self.english else
@@ -381,9 +381,9 @@ def continuing_story(message, history, language):
     if not _DEPENDENT.match(text) and not _PERSONAL.search(reports[1]):
         return None
     direction = (
-        'Listen to the speaker. Respond only to the last line with a specific comment or question. No assumptions.'
+        'You are chatting with a friend about their day. Respond to what they just shared. You were not there.'
         if english else
-        'Ascolta chi scrive e dagli del tu. Un commento o una domanda concreta solo sull’ultima frase. Evita supposizioni.'
+        'Un amico ti racconta la sua giornata. Rispondigli con calore e semplicità. Tu non eri presente.'
     )
     return Reading('personal_story', direction, tuple(reversed(reports)), english)
 
