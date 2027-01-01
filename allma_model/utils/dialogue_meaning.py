@@ -34,6 +34,20 @@ class Reading:
     fields: tuple
 
 
+@dataclass(frozen=True)
+class Claim:
+    """Roles in a question, never evidence to store in the conversation."""
+
+    english: bool
+    actor: str
+    item: str
+    recipient: str
+
+    def matches(self, event):
+        return (event.actor.casefold() == self.actor and event.destination.casefold() == self.recipient
+                and (not self.item or self.item == event.item))
+
+
 # The same predicates can occur under a relative pronoun, after an
 # interrogative or coordinated with another predicate.
 _LEND = r"(?:prestat[oaie]|dat[oaie] in prestito|lent|lend)"
@@ -158,6 +172,12 @@ def _clause(body, previous):
             predicate = 'dato in prestito ' + m[1]
         if m := re.fullmatch(rf"({_LEND}|{_BORROW}|{_RECEIVE})(?: (.+))?", predicate):
             role, loan = _predicate(m[1])
+            if m[2] and (bound := re.fullmatch(rf"{_DET}({_THING}) (da|from|a|to) ({_WORD})", m[2])):
+                expected = ('a', 'to') if role == 'actor' else ('da', 'from')
+                if bound[2] not in expected:
+                    return ()
+                via = Path('recipient' if role == 'actor' else 'actor', bound[3], loan)
+                return (Field(role, item=bound[1], via=via, loan=loan),)
             return _target(role, m[2] or '', previous, loan=loan)
     return ()
 
@@ -189,10 +209,42 @@ _WHEN = re.compile(
 )
 
 
+_CERTAINTY = re.compile(
+    r"^(?:(?:sappiamo|sai|si sa|ricordi)(?: (?:già|davvero|con certezza|di sicuro))?|"
+    r"(?:do (?:we|you) know|can (?:we|you) (?:tell|confirm))(?: for (?:sure|certain))?) "
+)
+_DIRECTION = re.compile(
+    rf"(?P<lead>did |è stat[oa] )?(?P<subject>{_WORD}) "
+    rf"(?P<verb>lend|borrow|ha prestat[oa]|a prestare|ha pres[oa] in prestito) "
+    rf"(?:(?:{_DET})(?P<item>{_THING})|anything|something|qualcosa) "
+    rf"(?P<prep>to|from|a|da) (?P<object>{_WORD})"
+)
+
+
+def claim(q):
+    """Map active and inverse questions to the same directed relation."""
+    if not q.endswith('?') or len(q) > 300 or _UNSUPPORTED.search(q) or _WHO.match(q):
+        return None
+    m = _DIRECTION.fullmatch(q[:-1])
+    if not m or m['subject'] == m['object']:
+        return None
+    if bool(m['lead'] and m['lead'].startswith('è ')) != (m['verb'] == 'a prestare'):
+        return None
+    en = m['lead'] == 'did '
+    inverse = m['verb'] == 'borrow' or 'in prestito' in m['verb']
+    if en != (m['verb'] in ('lend', 'borrow')) or m['prep'] != (
+        ('from' if inverse else 'to') if en else ('da' if inverse else 'a')
+    ):
+        return None
+    a, b = m['subject'], m['object']
+    return Claim(en, b if inverse else a, m['item'] or '', a if inverse else b)
+
+
 def read(q):
     if len(q) > 300 or not q.endswith('?'):
         return None
     body = q[:-1].removeprefix('e ').removeprefix('and ')
+    body = _CERTAINTY.sub('', body)
     if when := _WHEN.fullmatch(body):
         role, loan = _predicate(when[3])
         return Reading(when[1].endswith('did'), (Field('when', when[4], Path(role, when[2], loan)),))

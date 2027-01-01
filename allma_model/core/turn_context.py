@@ -68,14 +68,14 @@ class TurnContext:
                 if account.quoted:
                     system += ' ' + account.direction()
                 elif not self.reading and not re.search(r'\d', message) and not view.quoted:
-                    system = ('Reply to the user in one natural English sentence, sticking to their account.'
-                              if english else 'Rispondi a chi ti scrive con una frase spontanea in italiano, restando sui fatti.')
+                    system = ('Respond to one specific detail with a warm, natural English sentence.'
+                              if english else 'Reagisci a un dettaglio concreto con una frase spontanea, come tra amici.')
                     system += ' ' + account.direction()
         # A compact frame replaces the ordinary chat history, including
         # the assistant identity. Restore the listener role explicitly.
         # Names and quotes stay in the user channel, never in the role.
-        if (getattr(view, 'account', None) or self.reading and self.reading.intent in
-                ('motive', 'reported_question', 'local_recall')):
+        if ((getattr(view, 'account', None) and self.focus != 'story')
+                or self.reading and self.reading.intent in ('motive', 'reported_question', 'local_recall')):
             listener = ('You are ALLMA. Listen to the user telling you about their experience. '
                         if view.english else
                         'Sei ALLMA. Ascolti l’utente che ti racconta la sua esperienza. ')
@@ -95,9 +95,15 @@ def interpret_turn(*, thread, message, history, thread_reports, continuity, supp
     protected_turn = bool(constrained or (support_task and not aside))
     reading = None
     if not (constrained or authored_fact or formatted_support or factual_target):
-        from allma_model.utils.dialogue_pragmatics import interpret
+        from allma_model.utils.dialogue_pragmatics import continuing_story, interpret
         reading = interpret(message, history, thread, focus, relational, language_code,
                             emotions=(getattr(emotional_state, 'context', None) or {}).get('emotion_analysis'))
+        if (not reading and not protected_turn and not thread.topic and not thread.situation
+                and not thread.transfer and (focus in ('', 'story') or
+                    (focus == 'need' and re.match(r'^(?:mi piace|i like) ', message, re.I)))):
+            reading = continuing_story(message, history, language_code)
+            if reading:
+                focus = 'story'
     guidance = ''
     if protected_turn and preserve_owner and focus in ('need', 'story', 'anecdote', 'tone', 'contrast'):
         guidance = ('\nThe reported experience belongs to the sender. Address them as you.'

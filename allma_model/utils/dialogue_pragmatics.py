@@ -161,6 +161,14 @@ class Reading:
         return None
 
     def frame(self, preferences=None):
+        if self.intent == 'personal_story':
+            # Keep the actual wording, but separate the narrator's earlier
+            # turns from the live message. A transcript invites continuation
+            # in the first person and makes the old topic look current.
+            earlier = ' '.join(self.reports[:-1])
+            label = 'Context' if self.english else 'Contesto'
+            payload = f'[{label}: {earlier}]\n{self.reports[-1]}'
+            return self.direction, payload
         style = ('Reply naturally in English to the person telling you this. Stay with their account.'
                  if self.english else
                  'Rispondi in italiano a chi ti scrive. Dagli del tu e resta sui fatti.')
@@ -319,6 +327,65 @@ def listening_request(text, inferred=False):
             r"(?:they|we|you) (?:just )?(?:want|need) to vent)\b", text, re.I
         )
     )
+
+
+_DEPENDENT = re.compile(
+    r"^(?:era(?:no)?|è stat[ao]|avev[ao]|quando|poi|alla fine|e (?:poi|adesso)|"
+    r"mi (?:piace|colpisce|dispiace)|non so se|ma |però|quel(?:lo|la)|quest[ao]|"
+    r"it |that |this |then |in the end|we |when |but |i (?:wonder|like|don't know))\b", re.I
+)
+_BOUNDARY = re.compile(
+    r"[?;:]|\b(?:dimentica|lascia perdere|altra storia|cambiando argomento|ricorda|"
+    r"forget|new topic|remember|unrelated|ignore|password|pin|segreto|secret)\b", re.I
+)
+
+
+def continuing_story(message, history, language):
+    """Keep adjacent personal reports together, with no assistant-authored premises.
+
+    An explicit topic, task, question, rejected memory or language change
+    ends the window. Never skip a gap looking for a convenient antecedent.
+    """
+    from .conversation_thread import short_exchange
+    text = message.strip()
+    if not history or language not in (None, '', 'en', 'it') or not (
+        _DEPENDENT.match(text) or _PERSONAL.search(text)
+    ):
+        return None
+
+    def eligible(line):
+        return (3 <= len(line.split()) <= 32 and not _EXCLUDE.search(line)
+                and not _BOUNDARY.search(line) and short_exchange('story', line))
+
+    if not eligible(text):
+        return None
+    reports = [text]
+    for row in reversed(history[-6:]):
+        if row.role == 'assistant':
+            continue
+        if not user_report(row) or not eligible(row.content.strip()):
+            break
+        reports.append(row.content.strip())
+        if len(reports) == 3:
+            break
+    if len(reports) < 2 or not any(_PERSONAL.search(line) for line in reports[1:]):
+        return None
+    def in_english(line):
+        # A lower-case Italian plural article is not an English narrator.
+        return bool(_EN.search(re.sub(r'\bi\b', '', line).lower())
+                    or re.match(r'^(?:we|it|that|this) ', line, re.I))
+
+    english = in_english(text)
+    if any(in_english(line) != english for line in reports[1:]):
+        return None
+    if not _DEPENDENT.match(text) and not _PERSONAL.search(reports[1]):
+        return None
+    direction = (
+        'Listen to the speaker. Respond only to the last line with a specific comment or question. No assumptions.'
+        if english else
+        'Ascolta chi scrive e dagli del tu. Un commento o una domanda concreta solo sull’ultima frase. Evita supposizioni.'
+    )
+    return Reading('personal_story', direction, tuple(reversed(reports)), english)
 
 
 def interpret(message, history, thread, focus, relational, language=None, *, emotions=None):

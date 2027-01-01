@@ -547,6 +547,26 @@ class QualifiedSpan(BoundSpan):
                 if re.search(r"\b(?:non|not|didn't)\b", head, re.I) and not _QUALIFIED.search(head)
                 else self.value
             )
+        if self.event.status == 'possible' and self.event.effect in ('owner', 'recipient', 'place'):
+            # A hypothesis licenses neither a confident assignment nor a
+            # speculative sequel. Keep a complete, self-contained expression
+            # of uncertainty even if the draft wandered off afterwards.
+            parts = re.split(r'(?<=[.!?])\s+|\n+', response)
+            for sentence in parts:
+                plain = sentence.strip(' *')
+                if (not _QUALIFIED.search(plain) or len(plain) > 220 or plain.endswith('?')
+                        or not _mentions(plain, self.event.item)):
+                    continue
+                if self.event.effect != 'place' and self.event.actor and not _mentions(plain, self.event.actor):
+                    continue
+                if any(name not in self.event.source for name in re.findall(r"\b[A-ZÀ-Þ][a-zà-ÿ]+\b", plain[1:])):
+                    continue
+                if self.event.destination and not _mentions(plain, self.event.destination):
+                    continue
+                if re.search(r'[:;«»"\x60]|\b(?:therefore|dunque|sicuramente|certainly)\b', plain, re.I):
+                    continue
+                return text if len(parts) == 1 else plain
+            return self.value
         # A cautious opening doesn't license a categorical conclusion in
         # a later clause. Leave embedded questions and uncertainty intact.
         for clause in re.split(r'[.!?;\n,]|\b(?:therefore|quindi|dunque)\b', response, flags=re.I):

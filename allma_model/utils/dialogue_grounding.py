@@ -217,6 +217,8 @@ def viewpoint(reading, request):
 
 def evidence_for_review(reading, request):
     # A reported question is a third party's speech, never a self-report.
+    if reading and reading.intent == 'personal_story':
+        return request
     if reading and reading.intent in ('irony', 'relief', 'setback', 'joy', 'mixed', 'listening', 'tension',
                                       'reconnection', 'distinct_feelings', 'gesture'):
         if reading.intent == 'listening' and len(reading.reports) == 2:

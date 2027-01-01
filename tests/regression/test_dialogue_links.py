@@ -157,7 +157,9 @@ def test_loan_alone_has_no_verified_owner():
     guide, payload, view = e.frame(query)
     assert e.role == 'ownership' and not view.bound_span
     assert 'Mira' not in guide and 'Joan' not in guide
-    assert 'Mira' in payload and 'Joan' in payload
+    assert view.facts == ('Mira lent the scarf to Joan',)
+    assert 'Mira' not in payload and 'Joan' not in payload
+    assert query in payload and 'Missing information: owner' in payload
     assert 'does not identify' in guide
 
 

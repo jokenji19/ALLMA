@@ -3391,7 +3391,9 @@ class ALLMACore:
                 recalled_frame = None
                 if (semantic and not protected_turn and not authored_fact and not support_task
                         and not formatted_support and not voice_delivery):
-                    recalled_frame = semantic.frame(message)
+                    recalled_frame = semantic.frame(
+                        message, questions=not history and expression['values'].get('questions') != 'restrained'
+                    )
                     focus = 'recall'
                     turn_decision['semantic_focus'] = semantic.role
                 elif (archive_request and not history and not focus and not pragmatic and not protected_turn

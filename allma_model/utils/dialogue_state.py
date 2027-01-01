@@ -25,7 +25,8 @@ _RESET = re.compile(
     r'^(?:dimentica|lascia perdere|cancella|forget|disregard|ignore|altra storia|another story)\b', re.I
 )
 _HEDGE = re.compile(
-    r"^(?:non so se|non è chiaro se|forse|i don['’]t know (?:if|whether)|maybe|perhaps) ", re.I
+    r"^(?:non so se|non è chiaro se|forse|probabilmente|credo che|penso che|"
+    r"i don['’]t know (?:if|whether)|i (?:think|believe)|maybe|perhaps|probably) ", re.I
 )
 _KIN = r"(?:madre|padre|fratello|sorella|amico|amica|figlio|figlia|collega|partner)"
 _MEETING = re.compile(
@@ -184,6 +185,35 @@ def _action(clause, prior, en):
     )
 
 
+_MODAL = re.compile(
+    rf"(?P<subject>(?i:{_ART}){_NOUN}|{_NAME}) "
+    r"(?P<mode>might|may|could|potrebbe|potrebbero) "
+    r"(?P<verb>belong to|own|be|essere|appartenere a|possedere) (?P<object>.+)"
+)
+_FINITE = {'belong to': 'belongs to', 'own': 'owns', 'be': 'is',
+           'essere': 'è', 'appartenere a': 'appartiene a', 'possedere': 'possiede'}
+
+
+def _tentative(clause):
+    """Parse the proposition under a hedge without asserting it or changing its source."""
+    proposition = _HEDGE.sub('', clause)
+    if match := _MODAL.fullmatch(proposition):
+        proposition = f"{match['subject']} {_FINITE[match['verb']]} {match['object']}"
+    elif proposition == clause:
+        return None
+    else:
+        proposition = re.sub(r'\b(sia|appartenga a)\b',
+                             lambda m: 'è' if m[1] == 'sia' else 'appartiene a', proposition)
+    event = links.property_event(proposition, identity) or meaning.loan_event(proposition, identity)
+    if not event and (candidate := situation._event(proposition)) and candidate.effect == 'recipient':
+        event = candidate
+    if not event and (position := situation._position(proposition)) and not position['owner']:
+        event = Event(clause, '', 'position', key(position['item']), position['place'], 'place',
+                      'possible', ' is ' in proposition)
+    if event and event.effect in ('owner', 'recipient', 'place') and event.status != 'denied':
+        return replace(event, source=clause, status='possible')
+
+
 def _events(text):
     """Reuse the immediate-turn event and quoted-speaker analysis."""
     original = text
@@ -224,11 +254,8 @@ def _events(text):
             clause = f'{locative[2].capitalize()} {locative[3]} {locative[1].lower()}'
         if cleft := re.fullmatch(rf"È ({_ART}{_NOUN}) che (ho [a-zà-ÿ]+) (.+)", clause):
             clause = f'{cleft[2].capitalize()} {cleft[1]} {cleft[3]}'
-        if _HEDGE.match(clause) and (
-            possible := links.property_event(_HEDGE.sub('', clause), identity)
-            or meaning.loan_event(_HEDGE.sub('', clause), identity)
-        ):
-            event = replace(possible, source=part, status='possible')
+        if possible := _tentative(clause):
+            event = replace(possible, source=part)
         elif linked := links.property_event(clause, identity) or meaning.loan_event(clause, identity):
             event = replace(linked, source=part)
             if linked.effect == 'schedule' and context:
@@ -322,15 +349,76 @@ class StateSpan(BoundSpan):
         return super().verify(text)
 
 
+def _reaction(text, events):
+    """Keep the model's own conversational contribution when it makes no new claim.
+
+    An open follow-up or a short reaction is not an alternative binding
+    of the object. Preserve the stricter checks for assertions and lookups.
+    """
+    if not text or len(text) > 200 or _UNSAFE.search(text) or _AMEND.match(text):
+        return ''
+    body = text.strip()
+    if len(events) == 1:
+        # A complete pasted premise may precede the actual response.
+        statement = events[0].source.rstrip('.!')
+        if body.startswith(statement + '. '):
+            body = body[len(statement) + 2:].strip()
+    if re.search(r'[.!?]\s|[\n;:"«»\d]', body) or _events(body.rstrip('?')):
+        return ''
+    if re.search(r"\b(?:io|ho|mio|mia|non|mai|no|never|not|i|my|me|didn['’]t)\b", body, re.I):
+        return ''
+    # Do not let a question introduce new names, a premise, an invented
+    # return, or a switch of speaker. Only open questions about the item.
+    participants = {key(p) for ev in events for p in (ev.actor, ev.destination) if p}
+    nouns = {key(ev.item) for ev in events}
+    if len(events) == 1 and events[0].effect == 'recipient' and body.endswith('?'):
+        # A question about intended use may name the recipient, but the
+        # speaker cannot assume the lender is the person using the item.
+        event = events[0]
+        purpose = re.match(r"^(?:(?:a|per) (?:che|cosa|quale)|che uso|come |what |how )", key(body))
+        # Check the semantic participants independently of word order.
+        vocabulary = _words(event.item) | {key(event.destination)}
+        vocabulary.update(
+            'what how is does will did need want use using going for he she they it do'.split()
+            if event.english else
+            'che cosa quale scopo uso ne farà farne per come serve servirà serviva servono usa userà usare lui lei'.split()
+        )
+        if purpose and _words(body) <= vocabulary:
+            return body
+    if any(situation._mentions(key(body), p) for p in participants):
+        return ''
+    if re.search(r"\b[A-ZÀ-Þ][a-zà-ÿ]+\b", body[1:]):
+        return ''
+    if body.endswith('?'):
+        request = key(body)
+        if (reading := meaning.read(request)) and reading.fields and all(
+            field.item in nouns and not field.via and not field.past
+            and field.role in ('place', 'owner') and all(ev.effect != field.role for ev in events)
+            for field in reading.fields
+        ):
+            return body
+        return ''
+    if re.search(r"\b(?:era|ha|hanno|aveva|sarà|stato|stata|sono|si trova|è di|appartiene|"
+                 r"was|were|has|had|will|belongs?|owns?|is (?:in|on|at|with)|you|tu|ti|"
+                 r"[a-z]+ed|[a-zà-ÿ]+[ait]t[oaie])\b", body, re.I):
+        return ''
+    if len(body.split()) <= 12 and not any(situation._mentions(key(body), n) for n in nouns):
+        return body
+    return ''
+
+
 @dataclass(frozen=True)
 class TransferSpan(BoundSpan):
     """Keep the model's sentence if it assigns the same roles to this item."""
 
     event: Event
+    conversation: bool = False
 
     def verify(self, text):
         body = text.strip().rstrip('.!').strip('*')
         event = self.event
+        if self.conversation and (reaction := _reaction(text, (event,))):
+            return reaction
         if len(body) <= 140:
             if claim := situation._event(body) or meaning.loan_event(body, identity):
                 if (
@@ -382,6 +470,8 @@ class UpdateSpan(BoundSpan):
         body = text.strip().rstrip('!.')
         if not body or len(body) > 800:
             return self.value
+        if reaction := _reaction(text, self.events):
+            return reaction
         # A first-person discovery or correction belongs to the sender.
         if _AMEND.match(body) or _REPORT_START.match(body):
             return self.value
@@ -413,6 +503,12 @@ class UpdateSpan(BoundSpan):
                 ):
                     return self.value
             for e in self.events:
+                # Attribution and location are independent. A newly generated
+                # command about the same noun is not an acknowledgement.
+                if e.effect == 'place' and situation._mentions(clause, e.item) and not (
+                    situation._mentions(clause, e.destination)
+                ):
+                    return self.value
                 if not situation._mentions(clause, e.item):
                     continue
                 if re.search(r"\b(?:non|not|never|mai)\b", clause, re.I):
@@ -449,6 +545,7 @@ class Selection:
     english: bool
     span: BoundSpan | None = None
     alternatives: tuple = ()
+    referent: str = ''
 
     def complete_lookup(self):
         """Recover only a closed projection from the scoped user evidence.
@@ -475,11 +572,19 @@ class Selection:
             return ''
         return span.value if span.value and span.verify(span.value) == span.value else ''
 
-    def frame(self, message):
+    def frame(self, message, *, questions=True):
         # A system instruction has no first-person speaker in the story.
         # Keep inferred alternatives out of the user's account as well.
         missing = ''
-        if self.role == 'linked' and self.span and self.span.lookup:
+        if self.role in ('attested', 'unattested'):
+            if self.role == 'attested':
+                guide = ('Confirm the reported direction briefly.' if self.english
+                         else 'Conferma brevemente il verso dello scambio raccontato.')
+            else:
+                guide = ('Only the reverse is documented. Correct the direction without assuming other exchanges.'
+                         if self.english else
+                         'Risulta solo lo scambio inverso. Chiarisci il verso senza ipotizzare altri scambi.')
+        elif self.role == 'linked' and self.span and self.span.lookup:
             guide = (
                 'Identify the person who fits all the requested roles. Give the name directly.'
                 if self.english
@@ -507,9 +612,9 @@ class Selection:
             }[self.role]
             missing = f'[Missing information: {en}]' if self.english else f'[Dato assente: {it}]'
             guide = (
-                'The account does not identify the requested detail. Express uncertainty directly.'
+                'Explain briefly which detail the account does not identify, without guessing.'
                 if self.english
-                else 'Rispondi brevemente indicando quale informazione manca nel racconto.'
+                else 'Spiega in poche parole quale dato manca. Evita ipotesi e suggerimenti.'
             )
         elif self.role == 'ambiguous_item':
             guide = (
@@ -559,9 +664,9 @@ class Selection:
             and self.span.event.status == 'possible'
         ):
             guide = (
-                'The user is uncertain. Keep their claim tentative and avoid inferring a definite outcome.'
+                'Mention the tentative detail without presenting it as certain. One short sentence.'
                 if self.english
-                else 'Chi scrive ha espresso un dubbio. Mantieni l’ipotesi come tale senza trarre conclusioni.'
+                else 'Cita il dettaglio come ipotesi ancora da confermare in una frase breve.'
             )
         elif (
             self.role == 'status'
@@ -591,17 +696,17 @@ class Selection:
                 if self.english
                 else 'Rispondi con naturalezza a chi racconta un progetto. Mantieni i ruoli e il grado di certezza.'
             )
-        elif self.role == 'report' and isinstance(self.span, UpdateSpan):
+        elif self.role == 'report' and questions and isinstance(self.span, TransferSpan):
             guide = (
-                'Respond conversationally to this update using only the facts given. Avoid assumptions and questions.'
-                if self.english
-                else 'Prendi atto del dato in modo naturale. Mantieni persone e oggetti, senza ipotesi o domande.'
+                'Ask one short, natural question about the purpose of the loan. No recap.'
+                if self.english else
+                'Fai una breve domanda spontanea sull’uso dell’oggetto, senza riassumere.'
             )
         elif self.role == 'report':
             guide = (
-                'Continue the conversation naturally. Respond to the last detail the user shared.'
+                'Reply informally in English to the specific update, in your own words.'
                 if self.english
-                else 'Prosegui la conversazione in modo naturale. Dai del tu a chi scrive e resta sui fatti raccontati.'
+                else 'Rispondi alla precisazione in italiano colloquiale con parole tue, brevemente.'
             )
         elif self.role in ('actor', 'recipient', 'intention'):
             guide = (
@@ -624,6 +729,9 @@ class Selection:
         evidence = tuple(dict.fromkeys(self.sources))
         context = [s for s in evidence if s.rstrip('.!') != message.rstrip('.!')]
         if missing:
+            # Keep all witnesses for review. In a direct question the object
+            # is already explicit. Other properties are tempting false answers.
+            context = [self.referent] if self.referent else []
             context.append(missing)
         payload = '\n'.join([*context, message])
         account = Account.select(None, message, self.english) if self.role == 'report' else None
@@ -1036,6 +1144,7 @@ class DialogueState:
         item = field.item
         via = field.via
         bridge = ()
+        paths = ()
         if via:
             effect = 'owner' if via.role == 'owner' else 'recipient'
             paths = [
@@ -1067,7 +1176,7 @@ class DialogueState:
                     return None
                 if when := _TIME.match(paths[0].source):
                     return Selection('when', bridge, en, BoundSpan(when[1], True))
-                return Selection('missing_time', bridge, en)
+                return Selection('missing_time', bridge, en, referent=item)
 
         effect = 'recipient' if field.role in ('actor', 'recipient') else field.role
         related = [v for v in self.live if v.event.item == item and v.event.english == en]
@@ -1075,6 +1184,7 @@ class DialogueState:
             v
             for v in related
             if v.event.effect == effect and (not field.loan or v.event.action in ('prestato', 'lent'))
+            and not (via and field.item and effect == 'recipient' and v.event not in paths)
         ]
         if not matches and effect in ('owner', 'place') and not field.past:
             facts = tuple(
@@ -1084,7 +1194,8 @@ class DialogueState:
             )
             if facts and len(facts) <= 3:
                 role = 'ownership' if effect == 'owner' else 'missing_place'
-                return Selection(role, tuple(dict.fromkeys(bridge + facts)), en)
+                return Selection(role, tuple(dict.fromkeys(bridge + facts)), en,
+                                 referent=item if bridge else '')
         target = self._select(matches, field.role, en, field.past)
         if target and bridge:
             return replace(target, sources=tuple(dict.fromkeys(bridge + target.sources)))
@@ -1118,6 +1229,20 @@ class DialogueState:
         query = links.normalize(key(text))
         if plan := meaning.read(query):
             return self._compose([self._follow(f, plan.english) for f in plan.fields])
+        if asked := meaning.claim(query):
+            # A question cannot establish an event. Match both participants
+            # to the same edge, never two separate edges through a third party.
+            events = [v.event for v in self.live if v.event.english == asked.english
+                      and v.event.effect == 'recipient' and v.event.action in ('prestato', 'lent')
+                      and (not asked.item or asked.item == v.event.item)]
+            reverse = replace(asked, actor=asked.recipient, recipient=asked.actor)
+            direct = [e for e in events if asked.matches(e)]
+            matches = direct or [e for e in events if reverse.matches(e)]
+            if len(matches) != 1 or matches[0].status != 'reported':
+                return None
+            event = matches[0]
+            return Selection('attested' if direct else 'unattested', (event.source,), event.english,
+                             TransferSpan(event.source, False, event))
         questions = links.parts(query)
         if len(questions) == 1:
             return self._single(query, self.focus)
@@ -1511,6 +1636,7 @@ def relevant(message):
             (
                 _role(q)
                 or meaning.read(q)
+                or meaning.claim(q)
                 or _ELLIPTIC.fullmatch(q)
                 or (len(parts := links.parts(q)) > 1 and _role(parts[0]))
             )
@@ -1640,7 +1766,8 @@ class ConversationIndex:
                 and not (event.link or event.relation or event.correction)
                 and event.source == text.rstrip('.!')
             ):
-                return Selection('report', (text,), event.english, TransferSpan(event.source, False, event))
+                return Selection('report', (text,), event.english,
+                                 TransferSpan(event.source, False, event, conversation=True))
             if event.effect in ('owner', 'schedule', 'proposal') or related or event.link:
                 # The update already identifies the object. Older relations
                 # are available for questions, not extra assertions to repeat.
