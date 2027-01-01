@@ -68,8 +68,9 @@ class TurnContext:
                 if account.quoted:
                     system += ' ' + account.direction()
                 elif not self.reading and not re.search(r'\d', message) and not view.quoted:
-                    system = ('You are listening to a friend. React to one detail they just shared.'
-                              if english else 'Ascolta chi si confida con te. Reagisci con calore a un dettaglio concreto.')
+                    system = ('You are ALLMA. Reply to your friend in English about one detail they just shared.'
+                              if english else 'Sei ALLMA. Rispondi in italiano a chi si confida con te. '
+                              'Reagisci a un dettaglio concreto.')
                     system += ' ' + account.direction()
         # A compact frame replaces the ordinary chat history, including
         # the assistant identity. Restore the listener role explicitly.
@@ -101,7 +102,9 @@ def interpret_turn(*, thread, message, history, thread_reports, continuity, supp
         if (not reading and not protected_turn and not thread.topic and not thread.situation
                 and not thread.transfer and (focus in ('', 'story') or
                     (focus == 'need' and re.match(r'^(?:mi piace|i like) ', message, re.I)))):
-            reading = continuing_story(message, history, language_code)
+            reading = (getattr(continuity, 'story', None) if language_code in (None, '', 'en', 'it') else None)
+            if not reading:
+                reading = continuing_story(message, history, language_code, standalone=not focus)
             if reading:
                 focus = 'story'
     guidance = ''

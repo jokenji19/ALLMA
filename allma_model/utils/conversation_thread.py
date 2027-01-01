@@ -211,7 +211,7 @@ _REFERENCE = re.compile(
     r"et (?:lui|elle)|y (?:él|ella))\b", re.I)
 _PERSONAL = re.compile(r"\b(?:ho|sono|mi|io|mio|mia|abbiamo|miei|mie|i|my|we|our|mon|ma|j['’]ai|me|he)\b",re.I)
 _CONSEQUENCE = re.compile(
-    r"\b(?:ancora|apert[ao]|troppo|fra|tra|scad[ae]|ormai|soltanto|appena|quasi|dovrei|devo|"
+    r"\b(?:ancora|apert[ao]|troppo|fra|tra|scad[ae]|ormai|soltanto|appena(?! [a-zà-ÿ]+(?:to|so|ro)\b)|quasi|dovrei|devo|"
     r"prima di|rimast[ao](?! (?:fino\b|con\b|a (?:guardare|sentire|vedere|ascoltare)\b))|"
     r"only|almost|at home|still|about to|in a few|too|trying to|need to|late)\b",re.I)
 _PRACTICAL_CONFLICT = re.compile(

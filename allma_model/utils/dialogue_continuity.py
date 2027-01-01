@@ -230,16 +230,26 @@ class DialogueContinuity:
             self.responding_to_checkin = True
         from .conversation_reply import questions,reply_task
         from .dialogue_state import starts_topic
-        from .dialogue_pragmatics import listening_request, indirect_report, new_lookup
+        from .dialogue_pragmatics import continuing_story, listening_request, indirect_report, new_lookup
         pending_context = bool(history and history[-1].role=='assistant') or self.retry_after_failure
         self.preceding_questions = questions(self.previous_answer) if pending_context else ()
         self.question_task = self.checkin_task
+        self.story = None
         if (self.question_task is None and self.mode in ('request','retry')
                 and self.chat_signals.reaction != 'question_marks' and not self.thread.breaks_pending_question
                 and not self.redirects_question and not listening_request(message)
                 and not indirect_report(message) and not new_lookup(message, history)
                 and not (self.preceding_questions and starts_topic(message, self.preceding_questions))):
-            self.question_task = reply_task(message,self.preceding_questions)
+            # A conversational follow-up can be both an answer and the next
+            # event in the user's account. Keep the event in its own context.
+            # Elliptical answers and multi-part questions need the question.
+            if (self.mode == 'request' and len(self.preceding_questions) == 1
+                    and self.chat_focus in ('', 'story') and not self.thread.topic
+                    and not self.thread.situation and not self.thread.transfer
+                    and len(message.split(None, 3)) == 4):
+                self.story = continuing_story(message, history, None)
+            if self.story is None:
+                self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'
         if self.mode == 'request' and reciprocal_language(message):

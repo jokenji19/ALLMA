@@ -246,6 +246,7 @@ class Account:
     english: bool
     states: tuple
     quoted: bool = False
+    earlier: tuple[str, ...] = ()
 
     @classmethod
     def select(cls, reading, request, english):
@@ -258,10 +259,15 @@ class Account:
         if (not source or len(source) > 540 or _CHANGE_OF_VOICE.search(source)
                 or re.search(r'\b(?:tu|tuo|tua|tuoi|tue|you|your)\b|\?', source, re.I)):
             return None
-        owned = tuple(m[0].lower() for m in _POSSESSION.finditer(source)
+        earlier = ()
+        if reading and reading.intent == 'personal_story':
+            earlier = tuple(line for line in reading.reports[:-1]
+                            if direct_report(line) and not _CHANGE_OF_VOICE.search(line)
+                            and not re.search(r'\b(?:tu|tuo|tua|tuoi|tue|you|your)\b', line, re.I))
+        owned = tuple(m[0].lower() for line in (*earlier, source) for m in _POSSESSION.finditer(line)
                       if m[2].islower() and m[2] not in ('sono','sento','hanno','aveva','disse'))
         states = reported_states(source, english) if reading and reading.intent == 'distinct_feelings' else ()
-        return cls(source, owned, english, states)
+        return cls(source, owned, english, states, earlier=earlier)
 
     def direction(self):
         if self.quoted:
@@ -316,9 +322,12 @@ class Account:
         # Compare whole event openings *after* normalizing the possessive.
         # A model may correctly say "your" but still claim the action as "I".
         # A question or reaction after the boundary belongs to the generator.
-        if event := _personal_event(self.source, self.english):
-            original = self.source.rstrip('!.')
+        for report in (self.source, *self.earlier):
+            if not (event := _personal_event(report, self.english)):
+                continue
+            original = report.rstrip('!.')
             normalized = _POSSESSION.sub(owner, original)
+            event = _POSSESSION.sub(owner, event)
             for opening in (original, normalized):
                 # The answer can omit a leading time or place adverb.
                 # Change the subject only for an otherwise complete echo.

@@ -172,7 +172,7 @@ class Reading:
             # This payload is a *user* turn. "You said" here would
             # attribute all earlier first-person reports to the assistant.
             earlier = ' '.join(self.reports[:-1])
-            payload = f'{earlier}\n\n{self.reports[-1]}'
+            payload = f'{earlier}\n\n{self.reports[-1]}' if earlier else self.reports[-1]
             return self.direction, payload
         style = ('Reply naturally in English to the person telling you this. Stay with their account.'
                  if self.english else
@@ -414,16 +414,32 @@ def listening_request(text, inferred=False):
 
 _DEPENDENT = re.compile(
     r"^(?:era(?:no)?|è stat[ao]|avev[ao]|quando|poi|alla fine|e (?:poi|adesso)|"
-    r"mi (?:piace|colpisce|dispiace)|non so se|ma |però|quel(?:lo|la)|quest[ao]|"
-    r"it |that |this |then |in the end|we |when |but |i (?:wonder|like|don't know))\b", re.I
+    r"mi (?:piace|colpisce|dispiace|è)|non (?:so|ricordo|mi)|ma|però|quel(?:lo|la)|quest[ao]|"
+    r"lui|lei|loro|l['’]ho|lo|la (?:ho|ha)|gli|le (?:ho|ha)|"
+    r"it|that|this|then|in the end|we|when|but|she|he|they|the|"
+    r"i (?:wonder|like|don't know))\b", re.I
 )
 _BOUNDARY = re.compile(
-    r"[?;:]|\b(?:dimentica|lascia perdere|altra storia|cambiando argomento|ricorda|"
-    r"forget|new topic|remember|unrelated|ignore|password|pin|segreto|secret)\b", re.I
+    r"[?;:]|\b(?:dimentica|lascia perdere|altra storia|cambiando argomento|altra cosa|ricorda|"
+    r"forget|new topic|remember|unrelated|ignore|password|pin|segreto|secret|"
+    r"scrivi|spiega|calcola|genera|write|explain|calculate|generate)\b", re.I
 )
+_NARRATOR = re.compile(
+    r"\b(?:io|ho|mi|mi[oae]|miei|abbiamo|nostr[oaie]|my|me|we|our|us)\b", re.I)
+_RELATION = re.compile(r"^(?:mi[oaie]|miei|my|our) [\w’'-]+ (?:ha|è|[a-z]+ed)\b", re.I)
+_EN_STORY = re.compile(
+    r"\b(?:my|we|our|the|was|were|she|he|his|her|him|they|their|it|that|this|but|then|"
+    r"when|with|for|from|while|did|you|i['’](?:m|ve|ll|d))\b")
 
 
-def continuing_story(message, history, language):
+def _english_story(line):
+    # Short fragments often have no reliable language tag. In particular
+    # neither Italian "i" nor the clitic in "l'ho" is an English subject.
+    return bool(_EN_STORY.search(line.lower()) or
+                re.match(r"^i (?:[a-z]+ed|[a-z]+t|[a-z]+k|[a-z]+w|am|made|got|had)\b", line, re.I))
+
+
+def continuing_story(message, history, language, *, standalone=False):
     """Keep adjacent personal reports together, with no assistant-authored premises.
 
     An explicit topic, task, question, rejected memory or language change
@@ -431,42 +447,57 @@ def continuing_story(message, history, language):
     """
     from .conversation_thread import short_exchange
     text = message.strip()
-    if not history or language not in (None, '', 'en', 'it') or not (
-        _DEPENDENT.match(text) or _PERSONAL.search(text)
-    ):
+    if language not in (None, '', 'en', 'it'):
         return None
 
     def eligible(line):
-        return (3 <= len(line.split()) <= 32 and not _EXCLUDE.search(line)
+        return (len(line) <= 320 and 3 <= len(line.split()) <= 32
+                and not _EXCLUDE.search(line) and not _ADVICE.search(line)
                 and not _BOUNDARY.search(line) and short_exchange('story', line))
 
     if not eligible(text):
         return None
+    start = standalone and bool(_RELATION.match(text))
+    english = _english_story(text)
+
+    def personal(line):
+        return bool(_NARRATOR.search(line) or (english and re.match(r'^i\b', line, re.I)))
+
+    if not (_DEPENDENT.match(text) or personal(text)):
+        return None
     reports = [text]
-    for row in reversed(history[-6:]):
+    size = len(text)
+    owner = chat = None
+    for row in reversed(history[-10:]):
         if row.role == 'assistant':
             continue
-        if not user_report(row) or not eligible(row.content.strip()):
+        if not user_report(row, owner):
             break
-        reports.append(row.content.strip())
-        if len(reports) == 3:
+        if chat is not None and getattr(row, 'conversation_id', None) != chat:
             break
-    if len(reports) < 2 or not any(_PERSONAL.search(line) for line in reports[1:]):
-        return None
-    def in_english(line):
-        # A lower-case Italian plural article is not an English narrator.
-        return bool(_EN.search(re.sub(r'\bi\b', '', line).lower())
-                    or re.match(r'^(?:we|it|that|this) ', line, re.I))
-
-    english = in_english(text)
-    if any(in_english(line) != english for line in reports[1:]):
-        return None
-    if not _DEPENDENT.match(text) and not _PERSONAL.search(reports[1]):
+        chat = getattr(row, 'conversation_id', None)
+        owner = getattr(row, 'user_id', None) or getattr(row, 'metadata', {}).get('user_id')
+        line = row.content.strip()
+        size += len(line) + 1
+        if size > 600 or not eligible(line) or _english_story(line) != english:
+            break
+        if not (personal(line) or _DEPENDENT.match(line)):
+            break
+        reports.append(line)
+        if len(reports) == 5:
+            break
+    # A dependent clause is useful as a bridge, never as the only evidence
+    # of who is telling the story. Drop any lead-in before the first anchor.
+    while len(reports) > 1 and not personal(reports[-1]):
+        reports.pop()
+    if len(reports) == 1 and not start:
         return None
     direction = (
-        'The user experienced this. Address them as you. React naturally to the last detail without adding events.'
+        'You are ALLMA. Reply in English to your friend. React to the newest detail in their story. '
+        'Keep their perspective distinct from yours and respect uncertainty.'
         if english else
-        'La storia è di chi ti scrive. Dagli del tu e reagisci con naturalezza all’ultimo dettaglio, senza aggiungere fatti.'
+        'Sei ALLMA. Rispondi in italiano a chi ti racconta la sua storia. Dai del tu. '
+        'Cogli il dettaglio nuovo senza raccontarlo tu né dare per certo ciò che non sai.'
     )
     return Reading('personal_story', direction, tuple(reversed(reports)), english)
 
