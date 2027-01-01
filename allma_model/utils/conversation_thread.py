@@ -212,7 +212,8 @@ _REFERENCE = re.compile(
 _PERSONAL = re.compile(r"\b(?:ho|sono|mi|io|mio|mia|abbiamo|miei|mie|i|my|we|our|mon|ma|j['’]ai|me|he)\b",re.I)
 _CONSEQUENCE = re.compile(
     r"\b(?:ancora|apert[ao]|troppo|fra|tra|scad[ae]|ormai|soltanto|appena|quasi|dovrei|devo|"
-    r"prima di|rimast[ao]|only|almost|at home|still|about to|in a few|too|trying to|need to|late)\b",re.I)
+    r"prima di|rimast[ao](?! (?:fino\b|con\b|a (?:guardare|sentire|vedere|ascoltare)\b))|"
+    r"only|almost|at home|still|about to|in a few|too|trying to|need to|late)\b",re.I)
 _PRACTICAL_CONFLICT = re.compile(
     r"\b(?:rumore|volume|musica|noise|music|loud|bruit|ruido)\b.{0,130}"
     r"\b(?:tra|fra|entro|in|within|dans|en|devo|dovrò|need to|trying to)\b.{0,72}"

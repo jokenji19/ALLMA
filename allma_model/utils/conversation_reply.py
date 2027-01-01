@@ -10,10 +10,15 @@ import re
 
 from .chat_signals import NON_ASCII_STOPS, QUESTION_MARKS, has_sentence_content, skip_graphic_prefix
 
-VERSION = 2
+VERSION = 3
 _ENDING_RUN = re.compile(rf'[.!?…{NON_ASCII_STOPS}]+\ufe0f?')
 _URL = re.compile(r'https?://[^\s<>«»“”"「」『』`]+', re.I)
 _HEADING = re.compile(r'^#{1,6}\s')
+_CITED_QUESTION = re.compile(
+    r"^(?:(?:(?:la |le )?(?:tua domanda|tue domande)|your questions?|"
+    r"(?:la domanda|the question) (?:era|è|was|is))\b|"
+    r"(?:mi hai chiesto|hai chiesto|you asked|you were asking)\b)[^:?!\n]{0,60}:\s*\S", re.I
+)
 
 
 def questions(text):
@@ -42,7 +47,8 @@ def questions(text):
                 pause = marks != '.' and not marks.strip('.…')
                 if any(mark in QUESTION_MARKS for mark in marks):
                     value = text[start:end].strip()
-                    if has_sentence_content(value) and not _HEADING.match(value):
+                    # A recap of the user's question is not a request for input.
+                    if has_sentence_content(value) and not _HEADING.match(value) and not _CITED_QUESTION.match(value):
                         spans.append(value)
                     start = end
                 elif pause and following and not following[1].isupper():

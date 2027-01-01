@@ -1222,7 +1222,12 @@ class DialogueState:
         # projections agree on one participant, the common name answers
         # every part. Do not replay an identical pair of full reports.
         common = all(isinstance(f, TransferSpan) and f.value == fields[0].value for f in fields)
-        projection = fields[0].value if common else '\n'.join(dict.fromkeys(excerpts))
+        # A location already names its subject. Project that item once,
+        # retaining both fields for independent validation of generated text.
+        located = {f.item for f in fields if isinstance(f, LocationSpan)}
+        distinct = (line for selected, line in zip(selections, excerpts)
+                    if selected.role != 'item' or selected.span.value not in located)
+        projection = fields[0].value if common else '\n'.join(dict.fromkeys(distinct))
         return Selection('linked', facts, language, links.LinkedSpan(projection, common, tuple(fields)))
 
     def answer(self, text):

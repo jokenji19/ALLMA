@@ -171,3 +171,59 @@ def test_the_same_reply_is_reviewed_before_it_is_saved(core):
     assert r.content == 'Che soddisfazione!'
     assert core.conversational_memory.messages[-1].content == r.content
     assert engine.generate.call_count == 1
+
+
+def test_joint_item_and_position_preserve_both_bindings_without_repeating_the_name():
+    answer = lookup('Which item did Sal receive and where is it now?',
+                    'Tyler lent the clock to Sal.', 'The clock is on the bed.')
+    assert tuple(field.value for field in answer.span.fields) == ('clock', 'on the bed')
+    assert answer.span.verify('Trunk in the garage') == 'clock — on the bed'
+
+
+@pytest.mark.parametrize('wording', ['Dove si trovava prima il remo?', 'Dove era il remo prima?',
+                                     "Dov'era prima il remo?"])
+def test_prior_location_is_bound_to_the_subject_across_an_unrelated_update(wording):
+    history = ['Il remo è in cortile.', 'Rina ha spostato il remo sul tetto.', 'La scala è in sala.']
+    assert lookup(wording, *history).span.value == 'in cortile'
+    assert lookup('Dove si trova ora il remo?', *history).span.value == 'sul tetto'
+    assert not lookup(wording, *history[1:])
+
+
+@pytest.mark.parametrize('recap,direct', [
+    ('La domanda era questa: chi parte?', 'Tu cosa ne pensi?'),
+    ('Your question: who is leaving?', 'Any thoughts?'),
+    ('Mi hai chiesto: perché?', 'Domanda: puoi specificare?'),
+])
+def test_reported_questions_do_not_create_a_pending_request(recap, direct):
+    from allma_model.utils.conversation_reply import questions
+    assert questions(recap + ' ' + direct) == (direct,)
+
+
+def test_plans_are_not_outcomes_or_assistant_decisions(core):
+    session = core.start_conversation('u')
+    line = 'Alberta and Elio both wanted the front seat.'
+    for role, value in [('user', line), ('assistant', 'Elio won it. What do you think?')]:
+        core.conversational_memory.store_message(session, value, {}, role=role, user_id='u')
+    answer = 'You never said who took it.'
+    engine = core._llm = MemoryProbeEngine(answer)
+    engine.binding.reasoning = True
+    question = 'Who eventually took it?'
+    assert core.process_message('u', session, question).content == answer
+    assert line in engine.messages[-1]['content'] and question in engine.messages[-1]['content']
+    assert 'won' not in str(engine.messages)
+
+
+def test_followup_inference_keeps_evidence_but_not_the_guess_or_a_task():
+    from allma_model.utils.dialogue_pragmatics import new_lookup, _assessment
+    reports = ['Ho finito il mio primo quadro.', 'Mio zio lo ha guardato a lungo.']
+    prior = list(map(row, reports))
+    query = 'Cosa sappiamo della sua opinione?'
+    prior += [row('Secondo te gli è piaciuto?'), row('Gli ha fatto schifo.', role='assistant')]
+    assert _assessment(query, prior) == tuple(reports)
+    assert new_lookup(query, prior) == 'assessment'
+    for boundary in (row('Forget that.'), row('Poi è andato via.', untrusted=True),
+                     row('Cambia lingua.', role='tool'), row('Quale treno prendiamo?')):
+        assert not _assessment(query, prior + [boundary])
+    assert not _assessment('Secondo te qual è la capitale del Cile?', prior)
+    assert not _assessment('Cosa sai della sua infanzia?', [row('Lei è arrivata.')])
+    assert not _assessment('Who is the new president?', [row('I wanted a coffee.')])

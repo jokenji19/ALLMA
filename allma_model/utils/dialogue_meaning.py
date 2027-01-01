@@ -67,6 +67,7 @@ _PLACE = (
 )
 _LOCATE = re.compile(rf"{_PLACE}(?: finit[oaie])?(?: (.+))?")
 _PREVIOUS = re.compile(r" (?:prima(?: della (?:rettifica|correzione))?|before(?: the correction)?)$")
+_PRIOR_SUBJECT = re.compile(r"^prima (?=(?:il |lo |la |i |gli |le |l'))")
 _CURRENT = re.compile(r"\b(?:adesso|ora|now)\b")
 _DET = r"(?:il |lo |la |i |gli |le |l'|the )"
 _ARTICLE = re.compile('^' + _DET)
@@ -149,13 +150,20 @@ def _clause(body, previous):
         return _target('owner', _POSSESSIVE.sub('', m[1] or ''), previous)
     if m := _LOCATE.fullmatch(body):
         past = ''
+        subject = m[1] or ''
+        # A temporal adverb may separate a past-tense verb from its
+        # subject. Do not remove it inside a noun ("la prima edizione").
+        if re.match(r"(?:dov'era|dove (?:era(?:no)?|si trovava(?:no)?))\b", body) and _PRIOR_SUBJECT.match(subject):
+            if _PREVIOUS.search(subject):
+                return ()
+            past, subject = 'previous', _PRIOR_SUBJECT.sub('', subject)
         if when := _PREVIOUS.search(body):
             past = 'previous' if when[0].strip() in ('prima', 'before') else 'revision'
         if past and _CURRENT.search(body):
             return ()
         if not past and re.match(r"(?:dov'era|dove (?:era|si trovava)|where (?:was|were))\b", body):
             return ()
-        obj = _CURRENT.sub('', _PREVIOUS.sub('', ' ' + (m[1] or ''))).strip()
+        obj = _CURRENT.sub('', _PREVIOUS.sub('', ' ' + subject)).strip()
         return _target('place', obj, previous, past=past)
     if m := _ITEM.fullmatch(body):
         via = _path(m[1])

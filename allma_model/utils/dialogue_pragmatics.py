@@ -254,6 +254,61 @@ _LOCAL_LOOKUP = re.compile(
     r"(?=[^?]{0,150}\b(?:in questa (?:chat|conversazione)|in this (?:chat|conversation))\b)"
     r"[^?]{0,120}\b(?:ti ho|ti avevo|ho detto|ho scritto|did i|have i|i told you)\b", re.I)
 
+_INFERENCE = re.compile(
+    r"^(?:secondo te,? |cosa (?:sai|sappiamo) |che cosa sappiamo |"
+    r"do (?:you think|we know) |what do (?:we|you) know )", re.I)
+_OUTCOME_QUERY = re.compile(
+    r"^(?:(?:alla fine|poi|in the end|so),? )?(?:chi |who |"
+    r"(?:has|did|have) (?:he|she|they) |(?:lui |lei )?ha (?:già|poi) )", re.I)
+_INTENTION = re.compile(
+    r"\b(?:volev\w+|sperav\w+|intendev\w+|vorrebbe\w*|potrebbe\w*|"
+    r"wanted|intended|planned|hoped|offered|might|could)\b", re.I)
+_REFERENT = re.compile(
+    r"\b(?:lui|lei|(?:gli|le) (?=è|ha|sarà|piac|interess)|sua|suo|suoi|sue|loro|quel\w+|quest\w+|"
+    r"he|she|it|they|that|this|him|her|his|their)\b", re.I)
+
+
+def _assessment(text, history):
+    """Keep observations separate from a question about someone's outcome or state.
+
+    Never infer a decision from an intention. Only the model interprets
+    these turns. An earlier question is not evidence that it happened.
+    """
+    from .conversation_thread import short_exchange
+    inference = _INFERENCE.match(text)
+    if not history or not (inference or _OUTCOME_QUERY.match(text)) or _ADVICE.search(text) or not (
+        re.fullmatch(r'[^.!?;:]+\?', text) and short_exchange('reference', text)
+    ):
+        return ()
+    reports = []
+    prior_question = False
+    for row in reversed(history[-14:]):
+        if row.role == 'assistant':
+            continue
+        line = row.content.strip()
+        if not user_report(row) or len(line) > 200 or _EXCLUDE.search(line):
+            break
+        if (not reports and not prior_question and inference and _INFERENCE.match(line)
+                and re.fullmatch(r'[^.!?;:]+\?', line) and not _BOUNDARY.search(line[:-1])):
+            prior_question = True
+            continue
+        if _BOUNDARY.search(line) or not short_exchange('story', line):
+            break
+        if len(reports) == 5:
+            return ()  # Use normal history instead of cropping a longer account.
+        reports.append(line)
+    if not reports:
+        return ()
+    # Scope the shortcut to dependent questions, not a new factual topic.
+    if inference and _REFERENT.search(text) and any(_PERSONAL.search(r) for r in reports):
+        return tuple(reversed(reports))
+    if not any(_INTENTION.search(r) for r in reports):
+        return ()
+    tokens = set(re.findall(r'\b\w{4,}\b', text.casefold()))
+    if _REFERENT.search(text) or any(tokens.intersection(r.casefold().strip('.!').split()) for r in reports):
+        return tuple(reversed(reports))
+    return ()
+
 
 def _lookup(text, history):
     if len(text) > 240 or _EXCLUDE.search(text):
@@ -274,7 +329,9 @@ def _lookup(text, history):
 
 def new_lookup(text, history):
     """Distinguish a direct question on user evidence from a check-in reply."""
-    return _lookup(text, history)[0]
+    return _lookup(text, history)[0] or (
+        'assessment' if history and len(text) <= 240 and text.endswith('?')
+        and not _EXCLUDE.search(text) and _assessment(text, history) else '')
 
 
 def local_dialogue_route(text, history):
@@ -434,6 +491,10 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
         question = text if meaning or kind in ('local_recall', 'person_lookup') else ''
         return Reading(kind, en if english else it, reports or (text,), english, question, utterance, reference)
 
+    if not lookup and not meaning and text.endswith('?') and (reports := _assessment(text, history)):
+        direction = ('Answer from what the speaker observed. Distinguish plans and guesses from what actually happened.'
+                     if english else 'Rispondi in base a ciò che la persona ha osservato. Distingui intenzioni e ipotesi dai fatti accertati.')
+        return Reading('assessment', direction, reports, english, question=text)
     if lookup == 'local_recall':
         # Use the ordinary history path for long, quoted or complex evidence.
         # Do not silently drop an earlier report to fit a compact frame.
