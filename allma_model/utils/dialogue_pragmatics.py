@@ -517,11 +517,15 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
         question = text if meaning or kind in ('local_recall', 'person_lookup') else ''
         return Reading(kind, en if english else it, reports or (text,), english, question, utterance, reference)
 
-    reports = _assessment(text, history) if not lookup and not meaning and text.endswith('?') else ()
+    # Word overlap identifies a possible referent, not an observed actor.
+    # An unbound name search must not force a choice from a stated wish.
+    unbound = lookup == 'person_lookup' and reference and reference.span is None
+    reports = (_assessment(text, history)
+               if (not lookup or unbound) and not meaning and text.endswith('?') else ())
     isolated = _single_intention(reports)
     if focus == 'reference' and lookup != 'person_lookup' and not (meaning or isolated):
         return None
-    if reports:
+    if reports and (not unbound or isolated):
         # A short follow-up can inherit the interface language instead of
         # the language spoken in this exchange. Use both turns as evidence.
         if re.match(r'^(?:who|what|do|did|has|have|so|in the end)\b', text, re.I) and any(

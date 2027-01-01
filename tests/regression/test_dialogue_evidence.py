@@ -254,6 +254,28 @@ def test_plans_are_not_outcomes_or_assistant_decisions(core):
     assert 'outcome is unknown' in engine.messages[0]['content']
 
 
+@pytest.mark.parametrize('lead', ['', 'Alla fine '])
+def test_an_unbound_name_search_cannot_supersede_the_scope_of_a_wish(core, lead):
+    session = core.start_conversation('u')
+    premise = 'Mauro e Ilaria volevano entrambi inaugurare il laboratorio.'
+    core.conversational_memory.store_message(session, premise, {}, role='user', user_id='u')
+    engine = core._llm = MemoryProbeEngine('Non hai ancora detto chi lo ha inaugurato.')
+    engine.binding.reasoning = True
+    engine.generate = Mock(wraps=engine.generate)
+    question = lead + ('chi' if lead else 'Chi') + ' ha inaugurato il laboratorio?'
+    core.process_message('u', session, question)
+    assert 'esito è ignoto' in engine.messages[0]['content']
+    assert premise in engine.messages[-1]['content'] and question in engine.messages[-1]['content']
+    assert engine.generate.call_count == 1
+    confirmed = 'Ilaria ha inaugurato il laboratorio.'
+    core.conversational_memory.store_message(session, confirmed, {}, role='user', user_id='u')
+    engine = core._llm = MemoryProbeEngine('Ilaria')
+    engine.binding.reasoning = True
+    core.process_message('u', session, question)
+    assert 'esito è ignoto' not in engine.messages[0]['content']
+    assert any(confirmed.rstrip('.') in m['content'] for m in engine.messages if m['role'] == 'user')
+
+
 @pytest.mark.parametrize('line,isolated', [
     ('Arturo e Gaia volevano entrambi iniziare.', True),
     ('Sasha and Liam both wanted the bike.', True),
