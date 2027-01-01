@@ -131,7 +131,7 @@ def test_free_story_uses_one_generation_and_keeps_model_contribution(core):
     assert r.content == reply and engine.generate.call_count == 1
     assert engine.generate.call_args.kwargs['thought_budget'] >= 64
     payload = engine.messages[-1]['content']
-    assert first in payload and line in payload
+    assert payload == first + '\n\n' + line
     assert 'Berlin' not in str(engine.messages)
     assert 'costume' not in engine.messages[0]['content']
 

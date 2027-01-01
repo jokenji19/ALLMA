@@ -165,9 +165,10 @@ class Reading:
             # Keep the actual wording, but separate the narrator's earlier
             # turns from the live message. A transcript invites continuation
             # in the first person and makes the old topic look current.
+            # This payload is a *user* turn. "You said" here would
+            # attribute all earlier first-person reports to the assistant.
             earlier = ' '.join(self.reports[:-1])
-            label = 'Earlier you said' if self.english else 'Avevi detto'
-            payload = f'{label} «{earlier}»\n\n{self.reports[-1]}'
+            payload = f'{earlier}\n\n{self.reports[-1]}'
             return self.direction, payload
         style = ('Reply naturally in English to the person telling you this. Stay with their account.'
                  if self.english else
@@ -438,9 +439,9 @@ def continuing_story(message, history, language):
     if not _DEPENDENT.match(text) and not _PERSONAL.search(reports[1]):
         return None
     direction = (
-        'You are chatting with a friend about their day. Respond to what they just shared. You were not there.'
+        'Listen to the person telling you this story. Respond to the last detail in context without adding events.'
         if english else
-        'Un amico ti racconta la sua giornata. Rispondigli con calore e semplicità. Tu non eri presente.'
+        'Ascolta la persona che racconta. Rispondile con naturalezza sull’ultimo dettaglio, senza aggiungere fatti.'
     )
     return Reading('personal_story', direction, tuple(reversed(reports)), english)
 
