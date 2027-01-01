@@ -35,7 +35,7 @@ class TurnContext:
                                             language=language, listener_view=False)
         # Explicit listening is more specific than the generic suggestion
         # to offer an action. Preserve ownership and the support safeguards.
-        if self.reading and self.reading.intent == 'listening' and support_frame:
+        if self.reading and self.reading.intent in ('listening', 'personal_story') and support_frame:
             system += (' Focus on their experience without diagnosis or certainty.'
                        if self.reading.english else
                        ' Mantieni le emozioni di chi ti parla distinte dalle tue. Evita diagnosi e certezze inventate.')
@@ -68,9 +68,8 @@ class TurnContext:
                 if account.quoted:
                     system += ' ' + account.direction()
                 elif not self.reading and not re.search(r'\d', message) and not view.quoted:
-                    system = ('You are ALLMA. Reply to your friend in English about one detail they just shared.'
-                              if english else 'Sei ALLMA. Rispondi in italiano a chi si confida con te. '
-                              'Reagisci a un dettaglio concreto.')
+                    system = ('You are listening to a friend. React to one detail they just shared.'
+                              if english else 'Ascolta chi si confida con te. Reagisci con calore a un dettaglio concreto.')
                     system += ' ' + account.direction()
         # A compact frame replaces the ordinary chat history, including
         # the assistant identity. Restore the listener role explicitly.
@@ -97,16 +96,22 @@ def interpret_turn(*, thread, message, history, thread_reports, continuity, supp
     reading = None
     if not (constrained or authored_fact or formatted_support or factual_target):
         from allma_model.utils.dialogue_pragmatics import continuing_story, interpret
-        reading = interpret(message, history, thread, focus, relational, language_code,
-                            emotions=(getattr(emotional_state, 'context', None) or {}).get('emotion_analysis'))
-        if (not reading and not protected_turn and not thread.topic and not thread.situation
+        emotions = (getattr(emotional_state, 'context', None) or {}).get('emotion_analysis') or {}
+        reading = interpret(message, history, thread, focus, relational, language_code, emotions=emotions)
+        # A tentative interpretation of another person's feelings is a
+        # continuation, not a diagnosis of the narrator. Keep the support
+        # safeguards, and require an actual antecedent for this exception.
+        other_only = (emotions.get('source') == 'local_evidence' and emotions.get('other_evidence')
+                      and not any(emotions.get(k) for k in ('evidence', 'past_evidence', 'negated', 'truncated')))
+        if (not reading and (not protected_turn or other_only) and not thread.topic and not thread.situation
                 and not thread.transfer and (focus in ('', 'story') or
                     (focus == 'need' and re.match(r'^(?:mi piace|i like) ', message, re.I)))):
-            reading = (getattr(continuity, 'story', None) if language_code in (None, '', 'en', 'it') else None)
-            if not reading:
-                reading = continuing_story(message, history, language_code, standalone=not focus)
+            # Use only the history scoped for generation. A preliminary
+            # routing decision never authorizes reusing another memory view.
+            reading = continuing_story(message, history, language_code, standalone=not focus and not protected_turn)
             if reading:
                 focus = 'story'
+                protected_turn = False
     guidance = ''
     if protected_turn and preserve_owner and focus in ('need', 'story', 'anecdote', 'tone', 'contrast'):
         guidance = ('\nThe reported experience belongs to the sender. Address them as you.'

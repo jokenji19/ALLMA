@@ -171,7 +171,7 @@ class Reading:
             # in the first person and makes the old topic look current.
             # This payload is a *user* turn. "You said" here would
             # attribute all earlier first-person reports to the assistant.
-            earlier = ' '.join(self.reports[:-1])
+            earlier = '\n'.join(self.reports[:-1])
             payload = f'{earlier}\n\n{self.reports[-1]}' if earlier else self.reports[-1]
             return self.direction, payload
         style = ('Reply naturally in English to the person telling you this. Stay with their account.'
@@ -360,7 +360,7 @@ def new_lookup(text, history):
         and not _EXCLUDE.search(text) and _assessment(text, history) else '')
 
 
-def local_dialogue_route(text, history):
+def local_dialogue_route(text, history, *, narrative=False, language=None):
     """Only choose a local route when the source or conversational act is explicit.
 
     The route has no authority over recall or permission to perform an action.
@@ -384,6 +384,13 @@ def local_dialogue_route(text, history):
         return False
     final = re.split(r'[.;!]\s*', text.strip().rstrip('!.'))[-1]
     if listening_request(text) and listening_request(final):
+        return True
+    # A complete, scoped personal observation already has a resource (the
+    # current conversation). Do not ask a generator to choose it again.
+    # Keep compound messages and uncertain routes on normal selection.
+    if (narrative and final == text.strip().rstrip('!.')
+            and (_DEPENDENT.match(text) or _RELATION.match(text))
+            and continuing_story(text, history, language, standalone=True)):
         return True
     if indirect_report(text) and text.strip().rstrip('.!') == final:
         prior = _recent(history)
@@ -415,18 +422,24 @@ def listening_request(text, inferred=False):
 _DEPENDENT = re.compile(
     r"^(?:era(?:no)?|è stat[ao]|avev[ao]|quando|poi|alla fine|e (?:poi|adesso)|"
     r"mi (?:piace|colpisce|dispiace|è)|non (?:so|ricordo|mi)|ma|però|quel(?:lo|la)|quest[ao]|"
-    r"lui|lei|loro|l['’]ho|lo|la (?:ho|ha)|gli|le (?:ho|ha)|"
+    r"lui|lei|loro|l['’]ho|lo (?:ho|ha)|la (?:ho|ha)|gli (?:ho|ha)|le (?:ho|ha)|"
     r"it|that|this|then|in the end|we|when|but|she|he|they|the|"
     r"i (?:wonder|like|don't know))\b", re.I
 )
 _BOUNDARY = re.compile(
-    r"[?;:]|\b(?:dimentica|lascia perdere|altra storia|cambiando argomento|altra cosa|ricorda|"
+    r"[?;:]|\b(?:dimentica|lascia perdere|altra storia|cambi(?:o|ando) argomento|altra cosa|ricorda|"
     r"forget|new topic|remember|unrelated|ignore|password|pin|segreto|secret|"
     r"scrivi|spiega|calcola|genera|write|explain|calculate|generate)\b", re.I
 )
+_STORY_TASK = re.compile(
+    r"\b(?:cerca|mostra|salva|prenota|manda|invia|ordina|apri|chiama|trova|"
+    r"search|show me|save|book me|order|send|open|call|find|remind|schedule)\b", re.I)
 _NARRATOR = re.compile(
     r"\b(?:io|ho|mi|mi[oae]|miei|abbiamo|nostr[oaie]|my|me|we|our|us)\b", re.I)
 _RELATION = re.compile(r"^(?:mi[oaie]|miei|my|our) [\w’'-]+ (?:ha|è|[a-z]+ed)\b", re.I)
+_SELF_START = re.compile(r'^(?:(?:io )?ho|i) ', re.I)
+_BACK_REFERENCE = re.compile(
+    r"\b(?:lui|lei|loro|quest[oa]|quell[oa]|it|her|him|he|she|they|them|that|this)\b", re.I)
 _EN_STORY = re.compile(
     r"\b(?:my|we|our|the|was|were|she|he|his|her|him|they|their|it|that|this|but|then|"
     r"when|with|for|from|while|did|you|i['’](?:m|ve|ll|d))\b")
@@ -453,7 +466,8 @@ def continuing_story(message, history, language, *, standalone=False):
     def eligible(line):
         return (len(line) <= 320 and 3 <= len(line.split()) <= 32
                 and not _EXCLUDE.search(line) and not _ADVICE.search(line)
-                and not _BOUNDARY.search(line) and short_exchange('story', line))
+                and not _BOUNDARY.search(line) and not _STORY_TASK.search(line)
+                and short_exchange('story', line))
 
     if not eligible(text):
         return None
@@ -464,6 +478,14 @@ def continuing_story(message, history, language, *, standalone=False):
         return bool(_NARRATOR.search(line) or (english and re.match(r'^i\b', line, re.I)))
 
     if not (_DEPENDENT.match(text) or personal(text)):
+        return None
+    # A fresh first-person event need not belong to the same episode.
+    # "I" / "ho" alone do not link two independent actions. Apply this
+    # boundary to every pair, including when a later pronoun points back.
+    def fresh(line):
+        return _SELF_START.match(line) and not (_DEPENDENT.match(line) or _BACK_REFERENCE.search(line))
+
+    if fresh(text):
         return None
     reports = [text]
     size = len(text)
@@ -484,7 +506,7 @@ def continuing_story(message, history, language, *, standalone=False):
         if not (personal(line) or _DEPENDENT.match(line)):
             break
         reports.append(line)
-        if len(reports) == 5:
+        if len(reports) == 5 or fresh(line):
             break
     # A dependent clause is useful as a bridge, never as the only evidence
     # of who is telling the story. Drop any lead-in before the first anchor.
@@ -493,11 +515,11 @@ def continuing_story(message, history, language, *, standalone=False):
     if len(reports) == 1 and not start:
         return None
     direction = (
-        'You are ALLMA. Reply in English to your friend. React to the newest detail in their story. '
-        'Keep their perspective distinct from yours and respect uncertainty.'
+        'A friend is telling you a story. Reply in English about the specific detail they just added. '
+        'You were not there. Avoid retelling or guessing.'
         if english else
-        'Sei ALLMA. Rispondi in italiano a chi ti racconta la sua storia. Dai del tu. '
-        'Cogli il dettaglio nuovo senza raccontarlo tu né dare per certo ciò che non sai.'
+        'Un amico ti racconta qualcosa. Rispondi in italiano al dettaglio aggiunto nell’ultima frase. '
+        'Non eri presente. Dai del tu senza ripetere né inventare.'
     )
     return Reading('personal_story', direction, tuple(reversed(reports)), english)
 

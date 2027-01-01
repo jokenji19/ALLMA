@@ -548,7 +548,7 @@ def _personal_event(text, english):
         return ''
     lead = _EVENT_LEAD.match(text).end()
     body = text[lead:]
-    if not re.match(r"(?:ho [a-zà-ÿ]+(?:to|so|ro)|sono (?:stat|andat|tornat)[oa] (?:in|al|alla|a|dal|dalla)|"
+    if not re.match(r"(?:ho (?:appena )?[a-zà-ÿ]+(?:to|so|ro)|sono (?:stat|andat|tornat)[oa] (?:in|al|alla|a|dal|dalla)|"
                     r"I (?:[a-z]+ed|lost|got|made|saw|met|went to|was at)) ", body, re.I):
         return ''
     if re.search(r'\b(?:che|se|lui|lei|dice|detto|chiede|e|ma|if|that|said|and|but)\b', body, re.I):

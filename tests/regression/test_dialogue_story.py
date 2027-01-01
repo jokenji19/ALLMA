@@ -5,7 +5,8 @@ import pytest
 
 from allma_model.utils.conversation_thread import ConversationThread, chat_focus
 from allma_model.utils.dialogue_grounding import Account
-from allma_model.utils.dialogue_pragmatics import continuing_story
+from allma_model.utils.dialogue_continuity import DialogueContinuity
+from allma_model.utils.dialogue_pragmatics import continuing_story, local_dialogue_route
 from tests.regression.test_core_response import MemoryProbeEngine, core
 from tests.regression.test_dialogue_meaning import row
 
@@ -50,6 +51,13 @@ def test_articles_do_not_become_a_speaker_or_change_language():
     assert not continuing_story(lines[1], [row(lines[0])], 'it').english
 
 
+def test_new_action_breaks_the_link_even_on_the_following_turn():
+    old, new = 'Ho montato un tavolo.', 'Ho adottato un cucciolo.'
+    assert continuing_story(new, [row(old)], 'it') is None
+    next_line = 'Poi si è addormentato.'
+    assert continuing_story(next_line, [row(old), row(new)], 'it').reports == (new, next_line)
+
+
 def test_review_corrects_only_attested_claims_preserving_generated_reaction():
     past, now = 'I missed the last bus.', 'My cousin walked home with me.'
     reading = continuing_story(now, [row(past)], 'en')
@@ -84,3 +92,40 @@ def test_first_report_and_followup_share_a_single_generation_per_turn(core):
         assert engine.generate.call_args.kwargs['thought_budget'] >= 64
         assert engine.messages[-1]['content'].endswith(line)
     assert 'mural' in engine.messages[-1]['content']
+
+
+def test_host_selection_needs_a_trusted_narrative_and_no_second_task():
+    line = 'Lei ha scelto un altro colore.'
+    past = row('Ho accompagnato mia sorella dal pittore.')
+    assert local_dialogue_route(line, [past], narrative=True)
+    assert not local_dialogue_route(line, [past])
+    assert not local_dialogue_route(line, [row(past.content, revoked=True)], narrative=True)
+    assert not local_dialogue_route(line, [past], narrative=True, language='fr')
+    for msg in ('Lei ha cambiato idea. Chiama Marco.', 'Poi cerca i miei documenti.',
+                'Lei ha scelto il blu, scrivi una mail.', 'Poi ricordami di uscire.',
+                'Poi dammi un consiglio.', 'Poi mi fai un riassunto?', 'Then send my invitation.'):
+        assert not local_dialogue_route(msg, [past], narrative=True)
+
+
+def test_short_answers_and_compound_questions_still_get_their_question():
+    past = row('Ho preso una bicicletta per mio nipote.')
+    for question, reply in [('Quando gliela dai?', 'Domani mattina.'),
+                            ('Quale modello? Chi ha scelto il colore?', 'Lui ha scelto il colore.')]:
+        turn = DialogueContinuity(reply, [past, row(question, 'assistant')])
+        assert turn.question_task is not None
+
+
+def test_subject_pronoun_is_not_by_itself_a_request_for_identification():
+    history = [row('Ho comprato un quadro per mia sorella.')]
+    for line, expected in [('Lei ha scelto la cornice.', 'story'), ('E lei?', 'reference'),
+                           ('Lei ha scelto cosa', 'reference'), ('Lei ha scelto la cornice?', 'reference')]:
+        assert chat_focus(ConversationThread.read(line, history), line, history) == expected
+
+
+def test_recently_completed_event_can_only_be_reoriented_on_a_complete_match():
+    start = 'Ho appena ricevuto la lettera.'
+    end = 'Era di mia nonna.'
+    story = continuing_story(end, [row(start)], 'it')
+    a = Account.select(story, end, False)
+    assert a.align(start + ' Come stai?') == 'Hai appena ricevuto la lettera. Come stai?'
+    assert a.align('Ho appena ricevuto la lettera di Paolo.') == 'Ho appena ricevuto la lettera di Paolo.'

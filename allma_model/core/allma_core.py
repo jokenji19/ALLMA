@@ -2662,7 +2662,13 @@ class ALLMACore:
                   and goal_context is None and factual_target is None and not thread.topic
                   and not turn_workspace.interrupted and not continuity.continuation
                   and turn_workspace.purpose == 'request' and message == continuity.task_content
-                  and local_dialogue_route(message, history)):
+                  and local_dialogue_route(
+                      message, history, language=language_code,
+                      narrative=(not (thread.situation or thread.transfer or contract or answer_correction
+                                      or wants_draft or language_request or explicit_language
+                                      or sentence_limit or word_limit or emoji_limit is not None
+                                      or continuity.avoid_reuse or turn_workspace.independent)
+                                 and continuity.chat_focus in ('', 'story')))):
                 # The same eligible user evidence determines the resource.
                 # Keep the regular retrieval policy and the full answer call.
                 turn_decision = {'source': 'conversation_thread', 'choice': 'reason', 'status': 'host_required'}

@@ -234,7 +234,6 @@ class DialogueContinuity:
         pending_context = bool(history and history[-1].role=='assistant') or self.retry_after_failure
         self.preceding_questions = questions(self.previous_answer) if pending_context else ()
         self.question_task = self.checkin_task
-        self.story = None
         if (self.question_task is None and self.mode in ('request','retry')
                 and self.chat_signals.reaction != 'question_marks' and not self.thread.breaks_pending_question
                 and not self.redirects_question and not listening_request(message)
@@ -243,12 +242,10 @@ class DialogueContinuity:
             # A conversational follow-up can be both an answer and the next
             # event in the user's account. Keep the event in its own context.
             # Elliptical answers and multi-part questions need the question.
-            if (self.mode == 'request' and len(self.preceding_questions) == 1
+            if not (self.mode == 'request' and len(self.preceding_questions) == 1
                     and self.chat_focus in ('', 'story') and not self.thread.topic
                     and not self.thread.situation and not self.thread.transfer
-                    and len(message.split(None, 3)) == 4):
-                self.story = continuing_story(message, history, None)
-            if self.story is None:
+                    and len(message.split(None, 3)) == 4 and continuing_story(message, history, None)):
                 self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'

@@ -209,6 +209,9 @@ _REFERENCE = re.compile(
     r"di chi|a chi|chi (?:lo|la|li|le|è|era)|quale dei|da quale|l[’']altr[oa]|"
     r"that one|the other|what about|who(?:se)?|which one|and the|e (?:il|la|le|gli)|"
     r"et (?:lui|elle)|y (?:él|ella))\b", re.I)
+_PRONOUN_EVENT = re.compile(
+    r"^(?:lui|lei|loro) (?:(?:non|si|mi|lo|la) ){0,2}(?:ha|hanno|è|sono|aveva|avevano) \w+|"
+    r"^(?:he|she|they) (?:[a-z]+ed|said|was|were|had|has|did|took|made|sent)\b", re.I)
 _PERSONAL = re.compile(r"\b(?:ho|sono|mi|io|mio|mia|abbiamo|miei|mie|i|my|we|our|mon|ma|j['’]ai|me|he)\b",re.I)
 _CONSEQUENCE = re.compile(
     r"\b(?:ancora|apert[ao]|troppo|fra|tra|scad[ae]|ormai|soltanto|appena(?! [a-zà-ÿ]+(?:to|so|ro)\b)|quasi|dovrei|devo|"
@@ -428,6 +431,11 @@ def chat_focus(thread, request, history, reports=()):
                 or person_query(text, recent)
                 or (_QUESTION.search(text) and assignments([recent[-1]],text)
                     and re.search(r"^(?:(?:e|ma|allora|so|and)\s+)?(?:chi|who|whose|what about|what do I|e (?:il|la))\b",text,re.I))):
+            # A pronoun can introduce a new event. Preserve short references
+            # and questions, including those with no final question mark.
+            if (_PRONOUN_EVENT.match(text) and not _QUESTION.search(text)
+                    and not re.search(r'\b(?:chi|cosa|dove|quando|quale|who|what|where|when|which)\b', text, re.I)):
+                return 'story'
             return 'reference'
         # Enthusiastic appraisal after an obstacle can be the second
         # half of a joke. This remains a hypothesis, never a user's fact.
