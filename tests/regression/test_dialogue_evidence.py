@@ -71,6 +71,16 @@ def test_a_partial_or_inverted_transfer_is_not_a_complete_answer():
     assert not lookup('Di chi è il remo?', source + '.').complete_lookup(source + '.')
 
 
+@pytest.mark.parametrize('reply', ["L'ho fatto io.", 'Ho fatto.', 'I did that!', "I've done it."])
+def test_short_first_person_replies_must_not_take_credit_for_the_senders_action(core, reply):
+    session = core.start_conversation('u')
+    engine = core._llm = MemoryProbeEngine(reply)
+    engine.binding.reasoning = True
+    r = core.process_message('u', session, 'Ho lasciato il violino in soffitta.')
+    assert r.is_valid and 'violino' in r.content and 'soffitta' in r.content
+    assert r.content != reply and core.conversational_memory.messages[-1].content == r.content
+
+
 @pytest.mark.parametrize('wording', [
     'The ribbon might belong to Dana.', 'The ribbon could belong to Dana.',
     'Dana may own the ribbon.', 'I think Dana owns the ribbon.',
@@ -241,6 +251,22 @@ def test_plans_are_not_outcomes_or_assistant_decisions(core):
     assert core.process_message('u', session, question).content == answer
     assert line in engine.messages[-1]['content'] and question in engine.messages[-1]['content']
     assert 'won' not in str(engine.messages)
+    assert 'outcome is unknown' in engine.messages[0]['content']
+
+
+@pytest.mark.parametrize('line,isolated', [
+    ('Arturo e Gaia volevano entrambi iniziare.', True),
+    ('Sasha and Liam both wanted the bike.', True),
+    ('Liam wanted the bike, but Sasha got it.', False),
+    ('Gaia ha iniziato. Arturo voleva aiutarla.', False),
+    ('Sasha won and Liam wanted a rematch.', False),
+    ('Sasha could lift the suitcase.', False),
+    ('Arturo voleva iniziare e Gaia gli ha lasciato il posto.', False),
+])
+def test_an_outcome_in_the_same_account_is_not_erased(line, isolated):
+    from allma_model.utils.dialogue_pragmatics import _single_intention
+    assert _single_intention((line,)) is isolated
+    assert not _single_intention((line, 'Sasha won.'))
 
 
 def test_followup_inference_keeps_evidence_but_not_the_guess_or_a_task():

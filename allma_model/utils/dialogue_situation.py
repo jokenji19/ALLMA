@@ -468,6 +468,12 @@ class ReportSpan(BoundSpan):
             # user's own account. It still goes through ordinary validation.
             from .output_contract import borrowed_user_experience
 
+            # A pro-verb can take over the narrator's action without
+            # repeating its verb or naming the object.
+            if re.fullmatch(r"(?:(?:io )?(?:l['’])?ho fatt[oa](?: io)?|"
+                            r"i(?: did(?: it| that)?|['’]ve done (?:it|that)))[.!]?",
+                            response, re.I):
+                return self.value
             # A blanket denial switches both polarity and speaker. Require
             # the exact reported action, with no exception or qualification.
             if self.event.destination and re.fullmatch(

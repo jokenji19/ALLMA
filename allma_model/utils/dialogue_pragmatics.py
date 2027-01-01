@@ -161,6 +161,10 @@ class Reading:
         return None
 
     def frame(self, preferences=None):
+        if self.intent == 'assessment':
+            # A request to interpret a story is different from a request
+            # to analyse it line by line. Keep the question separate.
+            return self.direction, ' '.join(self.reports) + '\n\n' + self.question
         if self.intent == 'personal_story':
             # Keep the actual wording, but separate the narrator's earlier
             # turns from the live message. A transcript invites continuation
@@ -264,6 +268,27 @@ _OUTCOME_QUERY = re.compile(
 _INTENTION = re.compile(
     r"\b(?:volev\w+|sperav\w+|intendev\w+|vorrebbe\w*|potrebbe\w*|"
     r"wanted|intended|planned|hoped|offered|might|could)\b", re.I)
+_CLAUSE_BREAK = re.compile(
+    r"[,;:.!?]|\b(?:e|ma|poi|anche se|alla fine|però|mentre|invece|"
+    r"and|but|then|although|finally|eventually|while|instead)\b", re.I)
+
+
+def _single_intention(reports):
+    """An isolated intention is evidence for a plan, not for its result."""
+    if len(reports) != 1:
+        return False
+    clause = reports[0].strip().rstrip('.!')
+    match = _INTENTION.search(clause)
+    if (not match or match[0].casefold() in ('could', 'might', 'offered')
+            or match[0].casefold().startswith('potrebbe') or _CLAUSE_BREAK.search(clause[match.end():])):
+        return False
+    # Do not let a later plan obscure an outcome that was stated first.
+    prefix = clause[:match.start()].strip()
+    return bool(prefix and re.fullmatch(
+        r"[A-ZÀ-Þ][\w’'-]*(?: (?:e|and) [A-ZÀ-Þ][\w’'-]*)?(?: both)?",
+        prefix))
+
+
 _REFERENT = re.compile(
     r"\b(?:lui|lei|(?:gli|le) (?=è|ha|sarà|piac|interess)|sua|suo|suoi|sue|loro|quel\w+|quest\w+|"
     r"he|she|it|they|that|this|him|her|his|their)\b", re.I)
@@ -439,9 +464,9 @@ def continuing_story(message, history, language):
     if not _DEPENDENT.match(text) and not _PERSONAL.search(reports[1]):
         return None
     direction = (
-        'Listen to the person telling you this story. Respond to the last detail in context without adding events.'
+        'The user experienced this. Address them as you. React naturally to the last detail without adding events.'
         if english else
-        'Ascolta la persona che racconta. Rispondile con naturalezza sull’ultimo dettaglio, senza aggiungere fatti.'
+        'La storia è di chi ti scrive. Dagli del tu e reagisci con naturalezza all’ultimo dettaglio, senza aggiungere fatti.'
     )
     return Reading('personal_story', direction, tuple(reversed(reports)), english)
 
@@ -480,7 +505,7 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
     # A predicate such as 'nervous' is not a request for emotional support
     # when the actual request identifies its owner. Keep its antecedent.
     lookup, reference = _lookup(text, history)
-    if (thread.situation or focus == 'recall' or (focus == 'reference' and lookup != 'person_lookup')) and not meaning:
+    if (thread.situation or focus == 'recall') and not meaning:
         return None
     english = language == 'en' or (language != 'it' and bool(
         (reference and re.match(r'^(?:and )?who ', text, re.I)) or
@@ -492,10 +517,29 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
         question = text if meaning or kind in ('local_recall', 'person_lookup') else ''
         return Reading(kind, en if english else it, reports or (text,), english, question, utterance, reference)
 
-    if not lookup and not meaning and text.endswith('?') and (reports := _assessment(text, history)):
-        direction = ('Answer from what the speaker observed. Distinguish plans and guesses from what actually happened.'
-                     if english else 'Rispondi in base a ciò che la persona ha osservato. Distingui intenzioni e ipotesi dai fatti accertati.')
+    reports = _assessment(text, history) if not lookup and not meaning and text.endswith('?') else ()
+    isolated = _single_intention(reports)
+    if focus == 'reference' and lookup != 'person_lookup' and not (meaning or isolated):
+        return None
+    if reports:
+        # A short follow-up can inherit the interface language instead of
+        # the language spoken in this exchange. Use both turns as evidence.
+        if re.match(r'^(?:who|what|do|did|has|have|so|in the end)\b', text, re.I) and any(
+                _EN.search(line.lower()) or re.search(r'\b(?:wanted|hoped|planned)\b', line, re.I)
+                for line in reports):
+            english = True
+        if isolated:
+            direction = ('Only an intention was reported. The outcome is unknown. Explain this briefly without choosing anyone.'
+                         if english else 'Conosci solo l’intenzione. L’esito è ignoto. Chiariscilo in breve senza scegliere una persona.')
+        else:
+            direction = ('Briefly answer the person who told you this. Ground your reply in one observation. Keep guesses tentative.'
+                         if english else 'Rispondi in breve dando del tu. Parti da un dettaglio osservato e lascia in dubbio ciò che è incerto.')
         return Reading('assessment', direction, reports, english, question=text)
+    if (focus == 'story' and not meaning and not _BOUNDARY.search(text)
+            and _single_intention((text,))):
+        return reading('plan',
+                       'Reagisci brevemente al desiderio raccontato. Lascia aperto l’esito.',
+                       'Respond briefly to the wish they described. Leave the outcome open.')
     if lookup == 'local_recall':
         # Use the ordinary history path for long, quoted or complex evidence.
         # Do not silently drop an earlier report to fit a compact frame.
