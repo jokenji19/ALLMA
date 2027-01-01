@@ -1,5 +1,7 @@
 # ALLMA 0.9.1.125 su Android
 
+Questo rapporto descrive le prove iniziali della build ARM64 102723. Per i risultati del codice distribuito consulta il [collaudo finale della chat libera](COLLAUDO_CHAT_LIBERA.md).
+
 Build di sviluppo ARM64 102723. La versione pubblicata di riferimento è la [0.9.1.124](COLLAUDO_DIALOGO_0.9.1.124.md). La [verifica su GitHub](https://github.com/jokenji19/ALLMA/actions/runs/53187306420) riguarda la correzione dei test su Python 3.11 in `main`, prima delle modifiche di dialogo della .125.
 
 ## Cambiamenti

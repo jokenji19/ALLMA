@@ -2,7 +2,7 @@
 
 **Android 0.9.1.125**
 
-Development build. [Published Android releases](https://github.com/jokenji19/ALLMA/releases/latest) · [Android build and verification](README_ANDROID.md) · [0.9.1.125 Galaxy dialogue tests](docs/COLLAUDO_DIALOGO_0.9.1.125.md)
+[Android release 0.9.1.125](https://github.com/jokenji19/ALLMA/releases/tag/v0.9.1.125) · [Build and verification](README_ANDROID.md) · [Free chat test results on Galaxy](docs/COLLAUDO_CHAT_LIBERA.md) · [Earlier dialogue tests](docs/COLLAUDO_DIALOGO_0.9.1.125.md)
 
 See the [Internet research roadmap](docs/roadmap_ricerca_internet.md) for validation and remaining work, and the [0.9.1 release notes](docs/RELEASE_V0.9.1.md) for the earlier Android baseline. Some architecture sections below describe earlier development stages. Background activity, memory behavior and model compatibility depend on the Android configuration and build.
 
