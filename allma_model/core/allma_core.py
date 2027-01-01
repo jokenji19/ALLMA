@@ -112,6 +112,8 @@ class ALLMACore:
         Inizializza il core di ALLMA
         """
         from allma_model.utils.brain_activity import BrainActivity
+        from allma_model.utils.dialogue_state import ConversationIndex
+        self._dialogue_index = ConversationIndex()
         self.brain_activity = BrainActivity()
         self.logger = logging.getLogger(__name__)
         self._current_user_id = None
@@ -2595,9 +2597,14 @@ class ALLMACore:
             is_complex = "?" in message or len(message.split()) > 3
             
             # Estrai il topic usando TopicExtractor (TF-IDF based)
-            history = self.conversational_memory.recent_messages(128,conversation_id=conversation_id,predicate=lambda m:
-                (m.user_id or m.metadata.get('user_id'))==user_id
-                and self._reviewed_history_eligible(m,review_version) and personality_history_eligible(m))
+            def eligible_turn(m):
+                return ((m.user_id or m.metadata.get('user_id')) == user_id
+                        and self._reviewed_history_eligible(m, review_version)
+                        and personality_history_eligible(m))
+
+            history = self.conversational_memory.recent_messages(
+                128, conversation_id=conversation_id, predicate=eligible_turn)
+            full_window = len(history) == 128
             # A selected attachment supplies the evidence for this request. A previous
             # photo instruction or a superseded amount must not be replayed as a turn.
             history = [] if local_material else dialogue_history(history)
@@ -2623,11 +2630,41 @@ class ALLMACore:
                     except (OSError, RuntimeError) as error:
                         logging.warning('Scoped conversation lookup unavailable: %s', type(error).__name__)
                 check_cancelled(cancel_event)
+            from allma_model.utils.dialogue_pragmatics import local_dialogue_route
+            semantic = None
+            if (not local_material and not thread.transfer and literal_lookup is None and literal_decision is None
+                    and not (dialogue_task or goal_context or factual_target or answer_correction or contract
+                             or wants_draft or language_request or explicit_language
+                             or word_limit or sentence_limit or emoji_limit is not None
+                             or turn_workspace.interrupted or continuity.continuation or continuity.avoid_reuse)):
+                def older_reports():
+                    # The extra window is only for a focused question. Never
+                    # enlarge the model prompt or bypass the personal view.
+                    rows = self.conversational_memory.recent_messages(
+                        384, conversation_id=conversation_id,
+                        predicate=lambda m: m.role == 'user' and eligible_turn(m))
+                    return personal_view.filter_history(rows) if personal_view is not None else rows
+
+                semantic = self._dialogue_index.select(
+                    message, history, user_id, conversation_id, older_reports if full_window else None)
             if literal_decision is not None:
                 turn_decision = literal_decision
             elif dialogue_task is not None and getattr(dialogue_task, 'host_route', True):
                 turn_decision = dialogue_task.decision()
-            elif thread.breaks_pending_question or turn_workspace.personal_report:
+            elif (semantic or thread.breaks_pending_question or turn_workspace.personal_report
+                  or (not history and not recall_history and not local_material and literal_lookup is None
+                      and dialogue_task is None and goal_context is None and factual_target is None
+                      and turn_workspace.has_opening_report(continuity))):
+                # With no history to select, an explicit opening report already
+                # has a route. The personal-memory policy below still applies.
+                turn_decision = {'source': 'conversation_thread', 'choice': 'reason', 'status': 'host_required'}
+            elif (not local_material and literal_lookup is None and dialogue_task is None
+                  and goal_context is None and factual_target is None and not thread.topic
+                  and not turn_workspace.interrupted and not continuity.continuation
+                  and turn_workspace.purpose == 'request' and message == continuity.task_content
+                  and local_dialogue_route(message, history)):
+                # The same eligible user evidence determines the resource.
+                # Keep the regular retrieval policy and the full answer call.
                 turn_decision = {'source': 'conversation_thread', 'choice': 'reason', 'status': 'host_required'}
             elif (dialogue_task is None and goal_context is None and factual_target is None
                   and turn_workspace.has_standalone_route(continuity.task_content)):
@@ -2984,6 +3021,11 @@ class ALLMACore:
                 msg_l = (message or "").lower()
                 from allma_model.emotional_system.emotion_analysis import prompt_context, support_instruction
                 support_task = support_instruction(emotional_state)
+                if (semantic and message.endswith('?')
+                        and semantic.role in ('actor', 'state', 'about', 'speaker', 'linked')):
+                    # Emotion vocabulary in a request for attribution does
+                    # not by itself make the request a plea for support.
+                    support_task = ''
                 support_frame = ("\nRispondi al messaggio, senza riscriverlo o continuarlo come se fossi lui.\n"
                                  + support_task if support_task else '')
                 formatted_support = bool(support_task and sentence_limit == 2 and contract is None)
@@ -3337,7 +3379,7 @@ class ALLMACore:
                     authored_fact=authored_fact, factual_target=factual_target, relational=relational,
                     language_code=language_code, emotional_state=emotional_state,
                     protected=bool(contract or wants_draft or goal_context or dialogue_task or local_material
-                        or answer_correction or (archive_request and not thread.topic
+                        or answer_correction or (archive_request and not thread.topic and not semantic
                                                  and explicit_memory_request(continuity.task_content))
                         or answer_layout or sentence_limit or word_limit or emoji_limit is not None
                         or language_request or explicit_language or continuity.avoid_reuse),
@@ -3346,6 +3388,20 @@ class ALLMACore:
                 )
                 focus, pragmatic = dialogue_context.focus, dialogue_context.reading
                 protected_turn = dialogue_context.protected
+                recalled_frame = None
+                if (semantic and not protected_turn and not authored_fact and not support_task
+                        and not formatted_support and not voice_delivery):
+                    recalled_frame = semantic.frame(message)
+                    focus = 'recall'
+                    turn_decision['semantic_focus'] = semantic.role
+                elif (archive_request and not history and not focus and not pragmatic and not protected_turn
+                        and not authored_fact and not factual_target and not continuity.continuation
+                        and not voice_delivery and memory_action.get('status') == 'observed'
+                        and language_code in (None, 'it', 'en')):
+                    from allma_model.utils.dialogue_situation import recalled_position
+                    recalled_frame = recalled_position(message, relevant_memories, user_id, conversation_id)
+                    if recalled_frame:
+                        focus = 'recall'
                 system_prompt += dialogue_context.guidance
                 # A self-contained draft has a named writing role. Keep the
                 # sender's actual words as data, outside assistant biography.
@@ -3362,7 +3418,7 @@ class ALLMACore:
                     include_history = False
                     continuity.generation_frame = (system_prompt, safe_message)
                 elif focus or pragmatic:
-                    system_prompt, model_message, continuity.viewpoint = dialogue_context.frame(
+                    system_prompt, model_message, continuity.viewpoint = recalled_frame or dialogue_context.frame(
                         thread=thread, message=message, history=history, reports=thread_reports,
                         language=language_code, expression=expression, relational=relational,
                         support_frame=support_frame, support_task=support_task)
@@ -3635,8 +3691,11 @@ class ALLMACore:
                 bound_span = (getattr(continuity.viewpoint, 'bound_span', None)
                               if (role_lookup or social_reply or focus == 'recall') and not required_complete
                               and not reasoning_guard.protected and not closure_comparison else None)
+                # The reported question can follow an introductory clause.
+                # Never preview the wrong recipient before the joint check.
                 if (social_reply or bound_span or dialogue_context.brief_reaction
-                        or (pragmatic and pragmatic.intent in ('local_recall', 'gesture', 'company'))):
+                        or (pragmatic and pragmatic.intent in (
+                            'local_recall', 'gesture', 'company', 'reported_question', 'motive'))):
                     delivery_mode, delivery_reason = 'complete', 'conversation_turn_review'
                 first_answer_ms = None
                 first_model_answer_ms = None
@@ -3814,10 +3873,25 @@ class ALLMACore:
                 pipeline_error = None
                 struct_violations = []
                 pre_pipeline_answer = generated_part.strip() if isinstance(generated_part, str) else ''
+                recovered_lookup = ''
                 if generated_part and not generated_part.startswith("Error"):
                     # The wrapper returns only the answer; do not guess its language
                     # or discard sentences based on English opening words.
                     response_text = generated_part.strip()
+                    # The engine can run out of space after a complete fact was
+                    # resolved from the user's account. Discard the partial draft
+                    # in that case. The evidence still passes the normal pipeline,
+                    # review and delivery checks. Keep the engine finish reason.
+                    if (finish_reason in ('length', 'max_tokens') and response_text
+                            and semantic and focus == 'recall' and bound_span is not None
+                            and bound_span is semantic.span and delivery_mode == 'complete'
+                            and message.endswith('?') and not answer_stream.emitted
+                            and not (required_complete or wants_draft or fixed_output or dialogue_task
+                                     or answer_contract or answer_layout or sentence_limit or word_limit
+                                     or emoji_limit is not None or reasoning_guard.protected)):
+                        recovered_lookup = semantic.complete_lookup()
+                        if recovered_lookup:
+                            response_text = recovered_lookup
 
                     # --- V6 Sprint 1: CognitivePipeline (ex Layers 1-4 inline) ---
                     try:
@@ -3849,7 +3923,8 @@ class ALLMACore:
                     'initial_issues': list(review_issues), 'repair_status': 'not_needed',
                     'factual_verification': False}
                 if bound_span:
-                    turn_review['role_span'] = ('projected' if 'verified_role_span' in dialogue_projection.reasons
+                    turn_review['role_span'] = ('projected' if (recovered_lookup and not review_issues and response_text == recovered_lookup)
+                                                or 'verified_role_span' in dialogue_projection.reasons
                                                 else 'matched' if finish_reason == 'stop' and response_text else 'unavailable')
                 from allma_model.utils.contribution_review import novelty, support_review
                 turn_review['contribution'] = novelty(response_text,turn_workspace.previous)
@@ -3914,7 +3989,7 @@ class ALLMACore:
                             review_issues = []
                             turn_review.update(repair_status='reviewed_chat_excerpt', preview_replaced=False)
                             break
-                from allma_model.utils.dialogue_reasoning import repair_admission
+                from allma_model.utils.dialogue_reasoning import repair_admission, revision_text
                 admission = repair_admission(review_issues, context, gen_elapsed, self.system_monitor)
                 if pipeline_error:
                     admission = 'validation_unavailable'
@@ -3974,6 +4049,8 @@ class ALLMACore:
                         # permission to publish an unchecked replacement.
                         if not isinstance(revised, str) or not revised.strip() or revised.startswith('Error'):
                             turn_review['repair_status'] = 'empty_revision'
+                        elif not (revised := revision_text(revised, review_issues)):
+                            turn_review['repair_status'] = 'instruction_echo'
                         else:
                             revised, revised_violations = self.cognitive_pipeline.process(revised.strip(),
                                 identity_state, preserve_text=True)
@@ -4209,6 +4286,12 @@ class ALLMACore:
                     else failure_status if 'failure_status' in locals()
                     else identity_failure if identity_rejected
                     else 'truncated_answer' if finish_reason in ('length', 'max_tokens') else 'completed')
+                if (recovered_lookup and response.is_valid and not review_issues and not pipeline_error
+                        and response.content == recovered_lookup
+                        and response.metadata['generation']['status'] == 'truncated_answer'):
+                    response.metadata['source'] = 'verified_dialogue_evidence'
+                    response.metadata['generation'].update(status='completed', model_status='truncated_answer')
+                    response.metadata['recovery'] = {'reason': 'verified_role_span', 'model_answer_valid': False}
                 if response.metadata['generation']['status'] == 'truncated_answer':
                     response.metadata['resume_request'] = resume_request
             # --- FALLBACK DI SICUREZZA SE IL BLOCCO LLM E STATO SALTATO ---

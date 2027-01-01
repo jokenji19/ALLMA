@@ -485,6 +485,9 @@ _PLURAL_SUBJECT = re.compile(
     r'(?:[a-zà-ÿ]+\s+){0,3}[a-zà-ÿ]+[ie]'
     r'(?:\s+(?:del|dello|della|dei|degli|delle|nel|nello|nella|nei|negli|nelle)\s+[a-zà-ÿ]+)?\s*$', re.I)
 _PLURAL_COMPLEMENT = re.compile(r'(?:(?:ancora|davvero|già|proprio|anche)\s+)*[a-zà-ÿ]+[ie]\b', re.I)
+_LOCATION_COMPLEMENT = re.compile(
+    r'(?:(?:ancora|ora|adesso|già)\s+)?(?:in|su|a|(?:ne|su|a)l(?:la|lo|le)?|nei|sui|ai|agli|negli|sugli)'
+    r'\s+[a-zà-ÿ]+\b', re.I)
 
 
 def borrowed_user_experience(response, request):
@@ -511,8 +514,10 @@ def borrowed_user_experience(response, request):
                 personal = re.match(r'(?:(?:già|mai|sempre|ancora|appena)\s+)*(?:io\b|\w+(?:ato|ata|uto|uta|ito|ita)\b)', match[1], re.I)
                 if not personal:
                     continue
-            if match[0][:4].casefold() == 'sono' and _PLURAL_COMPLEMENT.match(match[1]):
-                # Require both an overt plural subject and a matching complement.
+            if match[0][:4].casefold() == 'sono' and (
+                    _PLURAL_COMPLEMENT.match(match[1]) or _LOCATION_COMPLEMENT.match(match[1])):
+                # Locatives have no number ending. They still require the same
+                # overt plural subject, scoped to this clause alone.
                 # A singular "sono stanca" or explicit "io sono" stays checked.
                 lead = text[max(0, match.start()-96):match.start()].replace('*', '').replace('_', '')
                 plural = _PLURAL_SUBJECT.search(lead)

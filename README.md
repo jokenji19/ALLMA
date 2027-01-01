@@ -1,8 +1,8 @@
 # ALLMA - Advanced Learning and Memory Architecture
 
-**Android 0.9.1.123**
+**Android 0.9.1.124**
 
-Development build. [Published Android releases](https://github.com/jokenji19/ALLMA/releases/latest) · [Android build and verification](README_ANDROID.md) · [Consolidation results](docs/COLLAUDO_CONSOLIDAMENTO_0.9.1.123.md)
+Development build. [Published Android releases](https://github.com/jokenji19/ALLMA/releases/latest) · [Android build and verification](README_ANDROID.md) · [Galaxy dialogue tests](docs/COLLAUDO_DIALOGO_0.9.1.124.md)
 
 See the [Internet research roadmap](docs/roadmap_ricerca_internet.md) for validation and remaining work, and the [0.9.1 release notes](docs/RELEASE_V0.9.1.md) for the earlier Android baseline. Some architecture sections below describe earlier development stages. Background activity, memory behavior and model compatibility depend on the Android configuration and build.
 

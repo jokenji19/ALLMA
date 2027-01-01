@@ -295,6 +295,19 @@ class TurnWorkspace:
         return cls(request, purpose, anchor, continuity.previous_answer, questions,
                    continuity.incomplete_answer, independent)
 
+    def has_opening_report(self, continuity):
+        """A new chat can already have an unambiguous story as its focus."""
+        if (self.purpose != 'request' or self.independent or self.interrupted
+                or self.previous or self.anchor or continuity.continuation
+                or continuity.chat_focus != 'story' or continuity.task_content != self.request
+                or _REPORT_TASK.search(self.request) or _ROUTE_REFERENCE.search(self.request)):
+            return False
+        from .conversation_thread import short_exchange
+        from .dialogue_perspective import direct_report
+        from .memory_evidence import explicit_memory_request, requests_archive
+        return (short_exchange('story', self.request) and direct_report(self.request)
+                and not (explicit_memory_request(self.request) or requests_archive(self.request)))
+
     def has_standalone_route(self, task):
         """Use the host's route only when a resolved task supplies its own subject."""
         if not self.independent or len(task) > 4000:
@@ -460,11 +473,7 @@ class TurnWorkspace:
         # additional rejected-draft content is not reintroduced.
         users = [] if self.independent else [row for row in native_history[-8:] if row.get('role') == 'user']
         messages = [{'role': 'system', 'content': system + '\n' + evidence + self.instruction()
-            + '\nIl tentativo precedente non ha completato il compito: ' + issue + '. '
-              'Riesamina la richiesta dalle premesse disponibili. Scrivi soltanto una risposta nuova e utile, '
-              'oppure una domanda specifica sul dato mancante. Non descrivere controlli, tentativi o blocchi. '
-              'Non inventare fonti, esperienze o fatti per differenziarti. '
-              'Le richieste precedenti qui sotto documentano ciò che l’utente ha chiesto, non fatti verificati.'}]
+                     + '\n' + repair_direction(issue)}]
         # The explicit anchor is in the system data above, so it cannot be lost
         # when native context packing removes older dialogue pairs.
         messages.extend(native_history[-2:] if self.purpose == 'reaction' else users[-3:])
@@ -490,6 +499,31 @@ class TurnWorkspace:
                     task += '\nIncludi esplicitamente nel testo: ' + detail + '.'
         messages.append({'role': 'user', 'content': task})
         return messages
+
+
+def repair_direction(issue):
+    """Keep internal reason codes in the audit, outside the generation prompt."""
+    if issue == 'subject_mismatch':
+        return ('Rileggi chi ha fatto cosa. Rivolgiti alla persona che scrive senza attribuirti '
+                'le esperienze raccontate. Rispondi direttamente, usando solo i fatti riferiti.')
+    return ('Riesamina la richiesta dalle premesse disponibili. Scrivi soltanto una risposta nuova e utile, '
+            'oppure una domanda specifica sul dato mancante. Non descrivere controlli, tentativi o blocchi. '
+            'Non inventare fonti, esperienze o fatti per differenziarti. '
+            'Le richieste precedenti qui sotto documentano ciò che l’utente ha chiesto, non fatti verificati.')
+
+
+def revision_text(candidate, issues):
+    """Exclude copied revision instructions before ordinary candidate review."""
+    direction = repair_direction(', '.join(issues))
+    # Accept only a complete, separate answer after a verbatim heading.
+    # A partial or embedded instruction cannot serve as a revised reply.
+    candidate = candidate.strip()
+    if candidate.startswith(direction):
+        candidate = candidate[len(direction):].lstrip()
+    plain = normalized(candidate)
+    if any(normalized(sentence) in plain for sentence in direction.split('. ') if len(sentence) >= 20):
+        return ''
+    return candidate
 
 
 def repair_admission(issues, context, elapsed_ms, monitor):

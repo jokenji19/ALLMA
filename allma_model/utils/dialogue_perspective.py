@@ -143,6 +143,15 @@ def direct_report(report):
     )
 
 
+def beneficiary_action(report):
+    """Keep the named actor separate from the sender who benefited."""
+    if not direct_report(report):
+        return None
+    return re.fullmatch(
+        r"[A-ZÀ-Þ][a-zà-ÿ]{1,28} (?:ha [a-zà-ÿ]+(?:to|so) [^.!?;]+ (?P<it>per me)|"
+        r"[a-z]+ed [^.!?;]+ (?P<en>for me))(?: [a-zà-ÿ]+){0,3}[.!]?", report)
+
+
 def events_in(report):
     """Only plain affirmative reports. Quotes have a separate deictic centre."""
     if not direct_report(report):
@@ -410,11 +419,31 @@ def addressed(clause, english=False):
             return word
         if word.casefold() not in forms:
             return word
+        # A homograph in a noun phrase ("al porto", "il mio lavoro")
+        # is not another verb governed by the speaker.
+        if not english and word.casefold() in _SECOND and re.search(
+            r"\b(?:il|un|una|al|allo|alla|dal|del|dello|nel|nello|sul|sullo|"
+            r"mio|mia|suo|sua|questo|quel|ogni|in|a|di|da|per|con)\s+$",
+            clause[max(0, m.start()-16):m.start()], re.I,
+        ):
+            return word
         new = forms[word.casefold()]
         return new.capitalize() if m.start() == 0 and word[0].isupper() else new
 
     pattern = r"\b(?:[iI]['’][mM]|[^\W\d_]+)\b" if english else r"\b[^\W\d_]+\b"
     return re.sub(pattern, inflect, clause)
+
+
+def reported_predicate(clause):
+    """The embedded question can refer to a future event after a time adjunct."""
+    target = addressed(clause)
+    if target != clause or _AMBIGUOUS.search(clause):
+        return target
+    matches = [m for m in re.finditer(r'\b[a-zà-ÿ]+rò\b', clause) if m[0] in _FUTURE_FORMS]
+    if len(matches) != 1:
+        return clause
+    verb, = matches
+    return clause[:verb.start()] + _FUTURE_FORMS[verb[0]] + clause[verb.end():]
 
 
 # Strict subject + auxiliary + participle match. The rest of the clause
@@ -450,7 +479,8 @@ def reorient_account(report, answer):
     for join in _ACCOUNT_JOIN.finditer(answer):
         lead = answer[:join.start()]
         if direct_report(lead) and not re.search(
-            r"[':;]|\b(?:said|says|wrote|told|asked|detto|disse|scrisse|riporta)\b", lead, re.I
+            r"(?<!\w)['’]|['’](?!\w)|[:;]|\b(?:said|says|wrote|told|asked|detto|disse|scrisse|riporta)\b",
+            lead, re.I
         ):
             starts.append(join.end())
     for raw in _PARTS.split(report):
@@ -487,6 +517,34 @@ _DEICTIC_OR_QUALIFIED = re.compile(
     r"i|you|we|us|my|your|our|only|even|never|also|that|and|or|maybe|almost|nobody)\b", re.I)
 
 
+_TIMING = re.compile(
+    r" (?:in (?:ritardo|anticipo|orario)|in tempo|on time|"
+    r"con (?:\d+|[a-z]+) (?:minut[oi]|or[ae]|giorn[oi]|settiman[ae]) di (?:ritardo|anticipo)|"
+    r"(?:\d+|[a-z]+) (?:minutes?|hours?|days?|weeks?) (?:late|early))$", re.I)
+
+
+def attested_action_owner(report, answer):
+    """Reconcile a simple recap only if its entire action matches a single named source."""
+    if not direct_report(report) or _UNCERTAIN_EVENT.search(report) or _DEICTIC_OR_QUALIFIED.search(report):
+        return ''
+    fact = _NAMED_ASSERTION.fullmatch(report.strip().rstrip('!.'))
+    claim = _NAMED_ASSERTION.fullmatch(answer.strip().rstrip('!.'))
+    if not fact or not claim or not fact['actor'].isalpha() or fact['actor'] == claim['actor']:
+        return ''
+    # A feeling, a common property or a different object is insufficient.
+    # Require the same affirmative completed action, tense and complement.
+    if not (fact['it_aux'] == 'ha' or fact['en_aux'] == 'has') or fact['it'] or fact['en']:
+        return ''
+    if fact.groups()[1:] != claim.groups()[1:] or not re.fullmatch(
+            r"[a-zà-ÿ]+(?:to|so|ro|ed|en) [\w’' -]{4,120}", fact['detail']):
+        return ''
+    if any(w.casefold() in {'lei','lui','chi','che','come','quando','dove','oggi','ieri','forse',
+                            'nessuno','qualcuno','who','he','she','it','someone','nobody','maybe'}
+           for w in (fact['actor'], claim['actor'])):
+        return ''
+    return fact['actor'] + answer.strip()[claim.end('actor'):]
+
+
 def _assertion_reversal(report, answer):
     source = report.strip().rstrip('!.')
     fact = _NAMED_ASSERTION.fullmatch(source)
@@ -503,6 +561,16 @@ def _assertion_reversal(report, answer):
     claim = re.sub(r'^(?:no|sì|yes),\s+', '', answer.strip(), flags=re.I).rstrip('!.')
     if claim.casefold().replace('’', "'") == expected.casefold().replace('’', "'"):
         return source + '.'
+    # Positive event + time entails the event. The inverse is unsafe:
+    # "did not arrive on time" does not mean "did not arrive".
+    if not (fact['it'] or fact['en']) and (when := _TIMING.search(detail)):
+        base = detail[:when.start()]
+        if not re.fullmatch(r"[a-zà-ÿ]+(?:to|ta|so|sa|ed|en)(?: [\w’' -]+)?", base, re.I):
+            return ''
+        denial = f"{fact['actor']} {opposite} {base}"
+        if (not _UNCERTAIN_EVENT.search(re.sub(r"\b(?:ma|but)\b", "", claim, flags=re.I))
+                and re.fullmatch(r"(?:[\w]+, (?:ma|but) )?" + re.escape(denial), claim, re.I)):
+            return source + '.'
     return ''
 
 
@@ -569,6 +637,7 @@ class Viewpoint:
     events: tuple = ()
     english: bool = False
     bound_span: BoundSpan | None = None
+    account: object = None
 
     def supports_opening(self, text):
         """A verbatim, completed commitment is safe before any second sentence.
@@ -960,6 +1029,12 @@ def _attested_recast(raw, source):
 # systems. Bind a lexical predicate and its object before moving either.
 # Never reassign offers of help, new actions, negation, or hypothetical claims.
 _FUTURE_FORMS = {
+    "troverò": "troverai",
+    "riuscirò": "riuscirai",
+    "arriverò": "arriverai",
+    "tornerò": "tornerai",
+    "rientrerò": "rientrerai",
+    "potrò": "potrai",
     "porterò": "porterai",
     "comprerò": "comprerai",
     "prenderò": "prenderai",

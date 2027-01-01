@@ -5,7 +5,7 @@ import hashlib
 from .chat_signals import QUESTION_MARKS, read_chat_signals
 from .dialogue_recovery import dialogue_history, explanation_request, unanswered_attempt
 
-POLICY_VERSION = 13
+POLICY_VERSION = 14
 _CONTINUE = re.compile(r'^(?:continua|prosegui|completa)(?: la risposta precedente| dal punto| da dove| senza ripetere|$)')
 _REVISION_CUE = re.compile(
     r"\b(?:fall[oa] (?:ancora )?pi[uù]|rendil[oa] pi[uù]|mantieni lo stesso tono|"
@@ -229,6 +229,7 @@ class DialogueContinuity:
             self.mode = 'checkin_answer'
             self.responding_to_checkin = True
         from .conversation_reply import questions,reply_task
+        from .dialogue_state import starts_topic
         from .dialogue_pragmatics import listening_request, indirect_report, new_lookup
         pending_context = bool(history and history[-1].role=='assistant') or self.retry_after_failure
         self.preceding_questions = questions(self.previous_answer) if pending_context else ()
@@ -236,7 +237,8 @@ class DialogueContinuity:
         if (self.question_task is None and self.mode in ('request','retry')
                 and self.chat_signals.reaction != 'question_marks' and not self.thread.breaks_pending_question
                 and not self.redirects_question and not listening_request(message)
-                and not indirect_report(message) and not new_lookup(message, history)):
+                and not indirect_report(message) and not new_lookup(message, history)
+                and not (self.preceding_questions and starts_topic(message, self.preceding_questions))):
             self.question_task = reply_task(message,self.preceding_questions)
             if self.question_task is not None:
                 self.mode='question_answer'

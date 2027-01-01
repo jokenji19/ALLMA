@@ -9,7 +9,7 @@ import unicodedata
 from . import dialogue_situation, transfer_roles
 
 from .dialogue_perspective import role_swap, assignments, evidence, recipient_of, attributed_actions, addressed, attribution, person_query, resolve, sender_pronoun
-from .dialogue_perspective import actor_pair, selected_clause, events_in, direct_report
+from .dialogue_perspective import actor_pair, selected_clause, events_in, direct_report, beneficiary_action
 
 
 _RESUME = re.compile(
@@ -25,7 +25,7 @@ _TOPIC_FRAME = re.compile(
     r'(?P<topic>[^,;:.!?\n]{2,90})[,;:]', re.I,
 )
 _LOOKUP = re.compile(
-    r'(?:^|[.!?:]\s*)[¿]?(?:qual[ei]|dove|quando|chi|what|which|where|when|who|'
+    r'(?:^|[,.!?:]\s*)[¿]?(?:(?:mi ricordi|ricordi) )?(?:qual[ei]|dove|quando|chi|che|what|which|where|when|who|'
     r'qué|cu[aá]l|dónde|cuándo|qui[eé]n|quel(?:le)?|où|quand|qui)\b', re.I,
 )
 _CASE = re.compile(r'\b(?:in caso (?:di|che)|(?:e|and|et|y) (?:se|if|si)|en caso de|si llueve)\b', re.I)
@@ -164,6 +164,10 @@ def _words(text):
 
 def _topic(text):
     match = _RESUME.match(text) or _TOPIC_FRAME.match(text)
+    if not match:
+        # A reminder can give the scope after the requested detail.
+        match = re.fullmatch(r'(?P<it>(?:mi ricordi|ricordi) (?:che|quale|dove|quando|chi) '
+                             r"[\w'’ -]{1,60} per (?:il|la|i|le) )(?P<topic>[\w'’ -]{2,70})\?", text, re.I)
     topic = match['topic'].strip() if match else ''
     if not _words(topic):
         return '', ''
@@ -441,6 +445,7 @@ def chat_focus(thread, request, history, reports=()):
     # Preserve the event for a later appraisal without soliciting a task.
     if (len(text.split()) <= 24 and not _QUESTION.search(text) and not _EXTENDED_TASK.search(text)
             and (_TIMED_REPORT.search(text) or _DELAYED_GOAL.search(text)
+                 or (not _AMEND.search(text) and beneficiary_action(request))
                  or (not recent and direct_report(request) and _PERSONAL_LOCATION.match(text)
                      and not re.search(r'\b(?:se|if|forse|maybe|vorrei|please)\b', text, re.I))
                  or (direct_report(request) and _STATE_CHANGE.search(text) and _outcome(text)))):
@@ -606,6 +611,8 @@ def _meeting_location(question, evidence):
 def plan_reply(thread, act, request, recent, reports, *, language=None, listener_view=True):
     """Quote bounded user evidence separately from the new turn and its intent."""
     if thread.situation and act == thread.situation.focus:
+        if isinstance(thread.situation, dialogue_situation.Situation):
+            return thread.situation.frame(request, listener_view=listener_view)
         return thread.situation.frame(request)
     if language not in ('es','fr') and re.search(
             r"\b(?:the|and|my|you|about|that|just|what|could|meant|we|really|actually|i will|i[’']m|"
@@ -627,7 +634,7 @@ def plan_reply(thread, act, request, recent, reports, *, language=None, listener
             return prompt, request + '\n' + detail, view
         prompt = ('Confirm the event in second person, preserving the roles.' if english else
                   'Conferma il fatto mantenendo le persone indicate.')
-        return prompt, value, view
+        return prompt, value if listener_view else request, view
     if act == 'reference' and not thread.topic:
         from .dialogue_grounding import person_span
         from .dialogue_pragmatics import _recent
@@ -687,6 +694,12 @@ def plan_reply(thread, act, request, recent, reports, *, language=None, listener
     if act == 'recall':
         # The question is last. A resolved condition is the only evidence for
         # that case, even if a different plan was active in the preceding turn.
+        if len(facts) == 1 and not thread.prior_question and thread.recall_evidence(request, facts):
+            from .dialogue_links import updated_item
+            if value := updated_item(request, facts[0]):
+                from dataclasses import replace
+                from .dialogue_perspective import BoundSpan
+                view = replace(view, bound_span=BoundSpan(value, True))
         prompt = ('Use only my notes. Give the exact detail in English.' if english else
                   f'Rispondi in {lang} in base agli appunti. Indica solo il dato richiesto.')
     elif act in ('revision', 'reference'):
@@ -758,6 +771,14 @@ def plan_reply(thread, act, request, recent, reports, *, language=None, listener
                   if english else 'Chiedi un chiarimento in modo diretto, usando i due nomi e il punto interrogativo.')
         parts.append((' or ' if english else ' oppure ').join(view.candidates))
     elif view.quoted:
+        if act == 'story' and not listener_view:
+            from .dialogue_grounding import reported_states
+            if reported_states(request, english):
+                # The narrator's state after the quote is still part of the
+                # report. Projecting just the quote as a task would lose it.
+                prompt = ('In one conversational sentence, distinguish the quoted speaker’s feelings from the user’s.'
+                          if english else 'Rispondi in una frase in italiano. Distingui come si sente la persona citata da come si sente chi scrive.')
+                return prompt, request, view
         notes = attributed_actions(view,request,english)
         prompt = ('Use the given actors. Reply in English.' if english else 'Rispondi con i nomi indicati, in italiano.')
         if act == 'story':
@@ -781,11 +802,16 @@ def plan_reply(thread, act, request, recent, reports, *, language=None, listener
             prompt = ('Confirm the fact in one sentence.' if english else 'Conferma questo dato in italiano.')
             if allocations[0][0]=='sender':
                 prompt += (' Use second person.' if english else ' Usa la seconda persona.')
-        for who, fragment in allocations:
-            note = (evidence(who,fragment,english) if who == 'sender' or not fragment.startswith(who+' ')
-                    else fragment)
-            part = ' '.join(note.values()) if isinstance(note,dict) else note
-            parts.append(part.rstrip('.') + '.')
+        if not listener_view and act == 'story' and not facts:
+            # The sender's clauses must all use the same coordinates.
+            # Keep the inflected allocations in the verifier only.
+            parts.append(request)
+        else:
+            for who, fragment in allocations:
+                note = (evidence(who,fragment,english) if who == 'sender' or not fragment.startswith(who+' ')
+                        else fragment)
+                part = ' '.join(note.values()) if isinstance(note,dict) else note
+                parts.append(part.rstrip('.') + '.')
     elif allocation:
         target = addressed(facts[0], english)
         prompt = ('State the action from the note.' if english else 'Indica il compito associato.')
@@ -811,7 +837,7 @@ def plan_reply(thread, act, request, recent, reports, *, language=None, listener
             # belong in the answer verifier, never in the speaker's message.
             projected_report = True
             parts.append(json.dumps(target, ensure_ascii=False) if listener_view else request)
-    elif act == 'story' and not facts and personal_note:
+    elif act == 'story' and listener_view and not facts and personal_note:
         target = addressed(personal_note, english)
         if target != personal_note:
             parts.append(json.dumps(target, ensure_ascii=False))
@@ -991,6 +1017,7 @@ _RESOLUTION = re.compile(
     r"\b(?:evitat[oa]|in orario|in tempo|risolt[oa]|riparat[oaie]|sistemato|salvat[oaie]|"
     r"intatt[oaie]|intact|puntual[ei]|subito dopo|finalmente (?:ce l|sto bene)|ritrovat[oaie]|"
     r"sono riuscit[oa]|è andat[oa] bene|esattamente (?:quando|come)|"
+    r"(?:ho|ha|abbiamo|hanno) (?:preso|raggiunto|superato|vinto) [^.!?;,]{2,52} per un soffio|"
     r"(?:ripreso|ricominciato|rimess[oa]) a (?:funzionare|andare|rispondere|avviarsi)|"
     r"recovered|started (?:working|responding)|made it|saved|on time|fixed|finally works|avoided|just in time)\b",re.I)
 _BLOCKED_OUTCOME = re.compile(
@@ -1105,6 +1132,12 @@ class ConversationThread:
         newest_users = [row.content.strip() for row in reversed(history[-_MAX_HISTORY_FOR_CARRY:])
                         if user_report(row)]
         prior_question = ''
+        if topic and _CASE.search(text) and not _LOOKUP.search(text):
+            # A resumed conditional can refer back over unrelated exchanges.
+            earlier_requests = (row.content.strip() for row in reversed(history)
+                                if user_report(row) and row.content.strip().endswith('?'))
+            prior_question = next((p for p in earlier_requests if _LOOKUP.search(p)
+                                   and _words(_topic(p)[0]) == _words(topic)), '')
         if not topic and _ELLIPSIS.match(text):
             for previous in newest_users:
                 earlier, earlier_language = _topic(_LITERAL.sub(' ', previous))
@@ -1242,7 +1275,7 @@ class ConversationThread:
             return ()
         # One conditional alternative is insufficient when its trigger differs.
         def triggers(text):
-            terms = _words(text) - _words(self.topic) - {'caso', 'case', 'cas', 'invece', 'and'}
+            terms = _words(text) - _words(self.topic) - {'caso', 'case', 'cas', 'invece', 'and', 'torniamo'}
             if re.search(r'\b(?:non|not|no|pas)\b', text, re.I):
                 terms = terms | {'negated'}
             return {'rain' if word in {'piove', 'pioggia', 'piovere', 'rains', 'llueve', 'pleut'}

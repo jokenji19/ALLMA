@@ -1,5 +1,5 @@
 """Model-independent selection of speaker evidence and prompt history."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from allma_model.utils.conversation_thread import chat_focus, plan_reply, short_exchange
@@ -58,14 +58,28 @@ class TurnContext:
                 system = (('Identify only the person asked about. Keep the speaker and the other people distinct.'
                            if english else 'Indica solo la persona richiesta. Distingui chi scrive dagli altri.')
                           + ''.join('\n' + h for h in (relational['instruction'], expression['instruction']) if h))
-        elif (language in ('it', 'en', None) and data == message
-                and (self.brief_reaction or (self.focus == 'story' and short_exchange(self.focus, message)))
-                and not getattr(view, 'bound_span', None)):
-            # An extra question around the request would turn first-person
-            # dialogue into a hypothetical writing exercise.
+        elif (language in ('it', 'en', None) and not getattr(view, 'bound_span', None)
+                and (self.reading or (self.focus == 'story' and data == message
+                                      and short_exchange(self.focus, message)))):
+            from allma_model.utils.dialogue_grounding import Account
             english = self.reading.english if self.reading else getattr(view, 'english', language == 'en')
-            system += (' You are talking to the person who lived through this.'
-                       if english else ' Stai parlando con chi ha vissuto questa esperienza.')
+            if account := Account.select(self.reading, message, english):
+                view = replace(view, account=account)
+                if account.quoted:
+                    system += ' ' + account.direction()
+                elif not self.reading and not re.search(r'\d', message) and not view.quoted:
+                    system = ('Reply to the user in one natural English sentence, sticking to their account.'
+                              if english else 'Rispondi a chi ti scrive con una frase spontanea in italiano, restando sui fatti.')
+                    system += ' ' + account.direction()
+        # A compact frame replaces the ordinary chat history, including
+        # the assistant identity. Restore the listener role explicitly.
+        # Names and quotes stay in the user channel, never in the role.
+        if (getattr(view, 'account', None) or self.reading and self.reading.intent in
+                ('motive', 'reported_question', 'local_recall')):
+            listener = ('You are ALLMA. Listen to the user telling you about their experience. '
+                        if view.english else
+                        'Sei ALLMA. Ascolti l’utente che ti racconta la sua esperienza. ')
+            system = listener + system
         return system, data, view
 
 

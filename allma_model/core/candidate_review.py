@@ -39,9 +39,22 @@ class CandidateReview:
     reasoning_guard: object
     fixed_output: bool
 
+    @property
+    def account(self):
+        if self.delivery_mode == 'complete' and not (self.wants_draft or self.required_complete
+                                                    or self.pipeline_error or self.bound_span):
+            return getattr(getattr(self.continuity, 'viewpoint', None), 'account', None)
+
     def project(self, candidate, stopped):
         projection = project_answer(candidate, self.message, continuity=self.continuity, draft=self.wants_draft)
         text = projection.text
+        if (text and self.account and self.pragmatic and stopped == 'stop'
+                and (frame := getattr(self.continuity, 'generation_frame', None))):
+            from allma_model.utils.dialogue_grounding import separate_echo
+            if (reply := separate_echo(frame[1], text)) != text:
+                text = reply
+                projection = replace(projection, text=text,
+                                     reasons=(*projection.reasons, 'dialogue_echo_removed'))
         # Never stream an unverified role. Use the same evidence in
         # first-pass and revision review, before all ordinary checks.
         if (self.bound_span and stopped == 'stop' and not self.pipeline_error
@@ -53,7 +66,7 @@ class CandidateReview:
                 text = checked
         # Matching a participant does not validate polarity. The same
         # actor and object can appear in the exact opposite claim.
-        if (text and self.social_reply and self.focus in ('contrast', 'positive_outcome', 'story')
+        if (text and (self.account or self.social_reply and self.focus in ('contrast', 'positive_outcome', 'story'))
                 and not self.pipeline_error and stopped == 'stop'
                 and 'verified_role_span' not in projection.reasons):
             from allma_model.utils.dialogue_grounding import check_event
@@ -61,12 +74,16 @@ class CandidateReview:
                 text, reason = edit
                 projection = replace(projection, text=text,
                                      reasons=(*projection.reasons, reason))
+            if self.account and (aligned := self.account.align(text)) != text:
+                text = aligned
+                projection = replace(projection, text=text,
+                                     reasons=(*projection.reasons, 'verified_event_speaker'))
         if (text and self.pragmatic and not self.pipeline_error and stopped == 'stop'
                 and not self.required_complete and self.delivery_mode == 'complete'
                 and self.pragmatic.intent in ('reported_question', 'motive', 'local_recall')):
             from allma_model.utils.dialogue_grounding import reported_receiver, reviewed_recall
             edit = (reviewed_recall(text, self.history) if self.pragmatic.intent == 'local_recall'
-                    else reported_receiver(self.pragmatic.reports, text))
+                    else reported_receiver(self.pragmatic.reports, text, speaker=self.pragmatic.speaker))
             if edit:
                 projection = replace(projection, text=edit,
                                      reasons=(*projection.reasons, 'verified_dialogue_source'))
@@ -114,11 +131,13 @@ class CandidateReview:
             'factual_conflict': fact_state == 'conflict' or any(
                 fact_check['claims'][key] != 'supported' for key in conflicting_facts),
             'subject_mismatch': (borrowed_user_experience(text, self.message)
+                or bool(self.account and self.account.conflict(text, self.message))
                 or bool(self.chat_signals.reaction and self.turn_workspace.anchor
                         and borrowed_user_experience(text, self.turn_workspace.anchor))
                 or bool(self.dialogue_task is not None and self.dialogue_task.kind == 'answer_checkin'
                         and self.dialogue_task.borrowed_state(text))),
             'instruction_echo': (self.chat_signals.commentary(text)
+                or bool(self.pragmatic and self.pragmatic.exposes_guidance(text))
                 or (self.wants_draft and self.answer_contract is None and draft_commentary(text))
                 or bool(self.dialogue_task and self.dialogue_task.output_issue(text))),
             'format_mismatch': bool(text) and (not contract_valid or not layout_valid

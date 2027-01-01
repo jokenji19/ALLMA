@@ -143,33 +143,41 @@ class Reading:
                          else 'Accogli il momento personale senza fare domande.')
         return direction
 
+    @property
+    def speaker(self):
+        return _speaker(self.reports) if self.reports and self.intent in ('reported_question', 'motive') else ''
+
     def perspective(self):
         """Trusted turn-local roles and tone, without any text from the chat."""
         if self.intent in ('reported_question', 'motive'):
             if not re.search(r"\b(?:chiesto|chiede|asked|asking)\b", self.reports[-1], re.I):
                 return ('The user received this message.' if self.english else
                         'Il messaggio è stato rivolto a chi ti scrive.')
-            return ('Someone else asked the user this question. Address the user as you.' if self.english else
-                    'La domanda è di una terza persona ed è rivolta a chi scrive.')
+            return ('The user received a question from someone else.' if self.english else
+                    'Chi ti scrive ha ricevuto una domanda da una terza persona.')
         if self.intent == 'quiet':
             return ('The user needs quiet. Someone else is making noise.' if self.english else
                     'Chi scrive ha bisogno di silenzio. Il rumore viene da altri.')
         return None
 
     def frame(self, preferences=None):
-        style = ('Chat directly with the user in natural English. Only your reply.' if self.english else
-                 'Rispondimi in italiano come in una chat tra amici, restando sui fatti.')
+        style = ('Reply naturally in English to the person telling you this. Stay with their account.'
+                 if self.english else
+                 'Rispondi in italiano a chi ti scrive. Dagli del tu e resta sui fatti.')
         if self.intent == 'local_recall':
-            style = ('All statements are from the user. Distinguish what they told you from what they are asking.'
-                     if self.english else 'Il racconto è della persona che ti parla. Distingui quello che ti ha detto da quello che ti chiede.')
+            style = ('Address the speaker as you. Answer the last question directly.'
+                     if self.english else 'Dai del tu. Rispondi direttamente alla domanda finale.')
         if self.intent == 'gesture':
             style = ('Answer the question directly in one natural English sentence.'
                      if self.english else 'Rispondi direttamente alla domanda in una frase naturale in italiano.')
-        if self.intent in ('irony', 'relief', 'accumulation', 'motive', 'reported_question',
-                           'mixed', 'setback', 'listening', 'tension', 'company'):
+        if self.intent in ('motive', 'reported_question'):
+            style = ('Respond conversationally in English.' if self.english else 'Rispondi in italiano in una frase naturale.')
+        if self.intent in ('irony', 'relief', 'accumulation',
+                           'mixed', 'setback', 'listening', 'tension', 'company', 'reconnection',
+                           'distinct_feelings'):
             style = ('Reply briefly in natural English. Stick to the facts. Address the speaker as you.'
                      if self.english else
-                     'Rispondi brevemente in italiano dando del tu. Attieniti ai dettagli del racconto.')
+                     'Rispondi brevemente in italiano dando del tu. Resta sui fatti del racconto.')
         if not self.english and (preferences or {}).get('formality') == 'formal':
             style = 'Rispondi in italiano con tono formale.'
         # A follow-up about a motive is not a replay of the report. Preserve
@@ -185,29 +193,36 @@ class Reading:
         # No prefilled words in the reasoning or in the reply.
         return ' '.join(filter(None, (self.perspective(), self.goal(preferences), style))), data
 
+    def exposes_guidance(self, text):
+        """A plan about the generator is not the answer to an ordinary chat turn."""
+        if not text or self.intent not in ('reported_question', 'motive', 'local_recall', 'distinct_feelings'):
+            return False
+        marker = _GENERATION_NOTE.search(text)
+        return bool(marker and not any(_GENERATION_NOTE.search(part) for part in (*self.reports, self.question)))
+
     def attributed(self, data):
         # Annotate only the model input. Keep the report, evidence, and
         # user's question verbatim in history and out of system instructions.
         # Do not prefix accounts with labels: some generators reproduce
         # them verbatim as if they were part of the speaker's words.
         # The system goal already distinguishes irony from relief.
-        if self.intent not in ('reported_question', 'motive'):
+        if self.intent != 'motive':
             return data
-        speaker = _speaker(self.reports)
-        if not speaker:
+        speaker = self.speaker
+        if not speaker or (len(self.reports) > 1 and re.match(r'(?i)^(?:mi[oa]|un|una) ', speaker)):
             return data
         return (f'{speaker} → user\n' if self.english else
                 f'{speaker} → utente\n') + data
 
 
-def _recent(history):
+def _recent(history, *, reported_speech=False):
     for row in reversed(history[-6:]):
         if row.role != 'user':
             continue
         text = row.content.strip()
         if (
             len(text) <= 240
-            and not _EXCLUDE.search(text)
+            and not _EXCLUDE.search(re.sub('[«»“”"]', '', text) if reported_speech else text)
             and not text.endswith('?')
             and user_report(row)
         ):
@@ -216,6 +231,11 @@ def _recent(history):
     return ''
 
 
+_GENERATION_NOTE = re.compile(
+    r"\b(?:il prompt (?:dice|chiede|specifica)|the prompt (?:says|asks|specifies)|"
+    r"la (?:mia|tua) risposta (?:non )?(?:deve|dovrebbe) (?:basarsi|essere|contenere)|"
+    r"(?:my|your) (?:reply|answer) (?:should|must) (?:not )?(?:be|include)|"
+    r"devo (?:informare|dire) (?:all[’']|l[’'])utente)\b", re.I)
 _GESTURE = re.compile(
     r"(?:[^?!;:]{1,60}\.\s+)?(?:(?:secondo te,? )?(?:cosa|che cosa|che) "
     r"(?:vuol(?:e)? dire|significa) (?:quel|questo) gesto|what (?:could|does|did) "
@@ -232,10 +252,14 @@ def _lookup(text, history):
         return '', None
     if _LOCAL_LOOKUP.search(text):
         return 'local_recall', None
-    if '?' in text and (previous := _recent(history)):
+    if '?' in text and (previous := _recent(history, reported_speech=True)):
+        # A quotation may enter only the closed attribution path. Keep
+        # the ordinary exclusions for gestures and ambiguous references.
+        quoted = bool(_EXCLUDE.search(previous))
         if reference := person_reference(previous, text):
-            return 'person_lookup', reference
-        if _GESTURE.fullmatch(text) and _BENEFICIARY.search(previous):
+            if not quoted or reference.span:
+                return 'person_lookup', reference
+        if not quoted and _GESTURE.fullmatch(text) and _BENEFICIARY.search(previous):
             return 'gesture', None
     return '', None
 
@@ -243,6 +267,38 @@ def _lookup(text, history):
 def new_lookup(text, history):
     """Distinguish a direct question on user evidence from a check-in reply."""
     return _lookup(text, history)[0]
+
+
+def local_dialogue_route(text, history):
+    """Only choose a local route when the source or conversational act is explicit.
+
+    The route has no authority over recall or permission to perform an action.
+    In particular, lexical overlap is insufficient for a person lookup.
+    """
+    from .memory_evidence import requests_archive
+    from .conversation_thread import _SIGNED_REQUEST, _TASK_VERB, _EXTENDED_TASK, _ASKS_FOR_HELP
+    if (len(text) > 360 or text.count('?') > 1 or requests_archive(text)
+            or _SIGNED_REQUEST.match(text) or _TASK_VERB.search(text)
+            or _EXTENDED_TASK.search(text) or _ASKS_FOR_HELP.search(text)):
+        return False
+    if '?' in text:
+        lookup, ref = _lookup(text, history)
+        if lookup == 'local_recall':
+            return bool(re.fullmatch(r'[^.!?;:]+[?]', text.strip()))
+        return bool(ref and ref.span)
+    if not history and any(mark in text for mark in '«“"'):
+        from .dialogue_grounding import Account
+        return any((account := Account.select(None, text, en)) and account.quoted for en in (False, True))
+    if _EXCLUDE.search(text) or _ADVICE.search(text):
+        return False
+    final = re.split(r'[.;!]\s*', text.strip().rstrip('!.'))[-1]
+    if listening_request(text) and listening_request(final):
+        return True
+    if indirect_report(text) and text.strip().rstrip('.!') == final:
+        prior = _recent(history)
+        reports = (prior, text) if prior and _MEETING.search(prior) else (text,)
+        return bool(_speaker(reports) and (_ACCESS.search(text) or _CONCERN.search(text)))
+    return bool(not history and _MISSING.search(final) and _PERSONAL.search(text))
 
 
 def indirect_report(text):
@@ -302,6 +358,7 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
     if (thread.situation or focus == 'recall' or (focus == 'reference' and lookup != 'person_lookup')) and not meaning:
         return None
     english = language == 'en' or (language != 'it' and bool(
+        (reference and re.match(r'^(?:and )?who ', text, re.I)) or
         (_EN.search(text.lower()) or (thread.incident and _EN.search(thread.incident.lower())))
         and not re.search(r"\b(?:il|lo|la|che|sono|per|ho|un|una|di|mi)\b", text, re.I)
     ))
@@ -316,7 +373,7 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
         reports = [r for r in history if r.role == 'user']
         if not history:
             scope = ('No earlier user statement is available in this chat. Acknowledge the missing evidence.'
-                     if english else 'Qui non risultano dichiarazioni precedenti dell’utente. Segnala il limite senza inventare.')
+                     if english else 'Questa è la prima domanda della chat. Spiega in poche parole che il dettaglio richiesto non è stato comunicato.')
             return Reading(lookup, scope, (), english, question=text)
         if (0 < len(reports) <= 4 and all(
                 len(r.content) <= 240 and not _EXCLUDE.search(r.content)
@@ -324,7 +381,7 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
                 and user_report(r)
                 for r in reports)):
             return reading(lookup,
-                'Rispondi alla domanda usando solo i dati che seguono. Se manca il dettaglio, segnalalo senza aggiungere ipotesi.',
+                'Ricorda solo le parole di chi ti scrive. Se manca il dettaglio chiesto, dillo in poche parole.',
                 'Use only these user statements. Say clearly if the requested detail was never mentioned.',
                 *(r.content for r in reports))
     if lookup == 'person_lookup':
@@ -336,8 +393,8 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
     if lookup == 'gesture' and not meaning:
         # Keep the observation and the current question apart. A gesture
         # provides no verified evidence about the other person's intention.
-        direction = ('Suggest one possible meaning of the gesture, expressing uncertainty.'
-                     if english else 'Proponi una lettura possibile del gesto. Esprimi il dubbio, senza dare per certa l’intenzione.')
+        direction = ('Use a detail of the gesture to offer a tentative reading. Their motive is unknown.'
+                     if english else 'Il motivo è incerto. Formula al condizionale un’ipotesi legata a un dettaglio del gesto.')
         return Reading('gesture', direction, (_recent(history),), english, question=text)
     if meaning:
         reports = thread.situation.reports
@@ -381,7 +438,7 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
         )
         return reading(
             'listening',
-            'Ascoltami senza darmi consigli. Riconosci cosa mi pesa, senza fare supposizioni.',
+            'Ascolta senza dare consigli. Riconosci cosa pesa alla persona, senza fare supposizioni.',
             'Just listen. Acknowledge one specific difficulty without advice or a solution.',
             *((previous, text) if linked else (text,))
         )
@@ -422,14 +479,14 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
         if focus == 'contrast':
             return reading(
                 'irony',
-                'Il commento è ironico. Stai dalla parte di chi scrive. Reagisci al contrattempo senza prendere in giro la persona.',
-                'The irony targets the mishap. Sympathize with the speaker about the specific setback.',
+                'Rispondi a chi ha subìto il contrattempo. Cogli il tono ironico e reagisci al fatto senza spiegare la battuta.',
+                'Respond to the person who experienced the setback. Acknowledge the mishap without explaining the joke.',
                 event, utterance=utterance,
             )
         return reading(
             'relief',
-            'Condividi il sollievo citando il fatto positivo.',
-            'Share the relief and mention what went right.',
+            'Rallegrati con chi ti scrive per quello che è riuscito a fare o che è andato bene.',
+            'Be glad for the speaker and mention what went right for them.',
             event, utterance=utterance,
         )
     if (
@@ -458,14 +515,14 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
                 and not emotions.get('truncated') and emotions.get('source') == 'local_evidence'):
             return reading(
                 'distinct_feelings',
-                'Distingui come si sente l’utente da come si sente l’altra persona.',
+                'Distingui come si sente chi ti scrive da come si sente la persona citata.',
                 'Distinguish the user’s feelings from those of the other person.',
             )
         return None
     if _AMBIVALENCE.search(text) and _JOY.search(text) and _LOSS.search(text):
         return reading(
             'mixed',
-            'Condividi la gioia e riconosci anche cosa mancherà a chi ti scrive.',
+            'Accogli sia la gioia sia il dispiacere di chi scrive. Mantieni distinti i ruoli.',
             'Acknowledge both their joy and the hard part, connecting each to what happened.',
         )
     if _PHYSICAL.search(text) and _UPCOMING.search(text):
@@ -526,14 +583,20 @@ def _speech(reading, reports, infer):
     """A reported question belongs to its original speaker, not the assistant."""
     last = reports[-1]
     if _CONCERN.search(last) and _REPEATED.search(last):
-        it = 'Considera se la domanda ripetuta mostra premura verso chi ti scrive. È solo un’ipotesi.'
+        it = 'La ripetizione può suggerire premura. È una possibilità, da valutare con tatto.'
         en = 'Consider whether asking repeatedly might be a way of showing care.'
     elif _ACCESS.search(last):
-        it = 'Quale difficoltà di chi scrive potrebbe aver intuito? Interpreta senza presumere offerte di aiuto.'
+        it = 'Considera il possibile interesse per la difficoltà raccontata. Non dare per certo un aiuto.'
         en = 'Consider concern or willingness to help as possibilities, without assuming an offer.'
     elif infer:
         it = 'Suggerisci una possibile intenzione di chi ha parlato, motivandola con le sue parole.'
         en = 'Suggest a possible motive based on their words, making the uncertainty clear.'
+    elif (len(reports) == 2 and _CONCERN.search(last) and _speaker(reports)
+          and re.match(r'^mi ha chiesto (?:come|se) ', last, re.I)):
+        # A single reported question has a recipient, too. Frequency
+        # affects the inference of concern, not the speaker of the report.
+        it = 'Reagisci a ciò che la persona ti racconta senza presumere il motivo della domanda.'
+        en = 'Respond to the account without guessing why the other person asked.'
     else:
         return None
     return reading('motive' if infer else 'reported_question', it, en, *reports)
