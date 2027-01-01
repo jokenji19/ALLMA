@@ -85,3 +85,15 @@ def test_heldout_pairs_reproduce_without_exposing_scoring_notes():
     tone = [key for key in prompts if keys[key]['skill']=='tono']
     assert len(tone)==2 and prompts[tone[0]][1] == prompts[tone[1]][1]
     assert keys[tone[0]] != keys[tone[1]]
+
+
+def test_long_dialogue_generator_separates_prompts_and_scoring():
+    from tools.heldout_dialogues import series
+    prompts, keys = series(337)
+    assert (prompts, keys) == series(337)
+    assert prompts != series(338)[0]
+    assert prompts.keys() == keys.keys()
+    assert len(prompts) == 6 and all(len(group) == 8 for group in prompts.values())
+    for group, turns in prompts.items():
+        assert all(isinstance(t, str) for t in turns)
+        assert {str(i) for i, t in enumerate(turns, 1) if t.endswith('?')} == set(keys[group])
