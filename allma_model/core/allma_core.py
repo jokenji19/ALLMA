@@ -3891,7 +3891,7 @@ class ALLMACore:
                             and not (required_complete or wants_draft or fixed_output or dialogue_task
                                      or answer_contract or answer_layout or sentence_limit or word_limit
                                      or emoji_limit is not None or reasoning_guard.protected)):
-                        recovered_lookup = semantic.complete_lookup()
+                        recovered_lookup = semantic.complete_lookup(response_text)
                         if recovered_lookup:
                             response_text = recovered_lookup
 

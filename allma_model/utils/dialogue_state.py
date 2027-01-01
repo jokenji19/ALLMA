@@ -547,7 +547,7 @@ class Selection:
     alternatives: tuple = ()
     referent: str = ''
 
-    def complete_lookup(self):
+    def complete_lookup(self, candidate=''):
         """Recover only a closed projection from the scoped user evidence.
 
         A narrative, hypothesis or unresolved field is never a substitute
@@ -556,6 +556,30 @@ class Selection:
         span = self.span
         if not span or not self.sources or self.alternatives:
             return ''
+        if self.role in ('attested', 'unattested') and isinstance(span, TransferSpan):
+            # A yes/no verdict on an undocumented exchange is not a
+            # recoverable fact. Only a *complete* clause already generated
+            # and independently attested by the sender can stand on its own.
+            if (self.sources != (span.event.source,) or span.event.status != 'reported'
+                    or span.event.actor == 'sender' or span.event.destination == 'sender'):
+                return ''
+            first = re.match(r'([^.!?\n]{1,240})[.!](?=\s|$)', candidate.strip())
+            if not first:
+                return ''
+            clause = first[1].strip()
+            quoted = re.fullmatch(r'[^:]{1,70}:\s*(?:"([^"]+)"|«([^»]+)»|“([^”]+)”)', clause)
+            if quoted:
+                if re.search(r"\b(?:non|no|mai|forse|not|never|false|maybe|wrong)\b", clause.split(':', 1)[0], re.I):
+                    return ''
+                clause = next(value for value in quoted.groups() if value)
+            if clause != span.event.source:
+                return ''
+            claim = situation._event(clause) or meaning.loan_event(clause, identity)
+            if not claim or claim.status != 'reported' or claim.effect != 'recipient' or (
+                claim.actor, claim.action, claim.item, claim.destination
+            ) != (span.event.actor, span.event.action, span.event.item, span.event.destination):
+                return ''
+            return clause
         if isinstance(span, links.LinkedSpan):
             fields = span.fields
         elif self.role == 'item' and type(span) is BoundSpan and span.lookup:
@@ -581,9 +605,9 @@ class Selection:
                 guide = ('Confirm the reported direction briefly.' if self.english
                          else 'Conferma brevemente il verso dello scambio raccontato.')
             else:
-                guide = ('Only the reverse is documented. Correct the direction without assuming other exchanges.'
+                guide = ('State who lent what to whom in one sentence, using only the reported loan.'
                          if self.english else
-                         'Risulta solo lo scambio inverso. Chiarisci il verso senza ipotizzare altri scambi.')
+                         'Indica in una frase chi ha prestato cosa a chi, attenendoti al prestito raccontato.')
         elif self.role == 'linked' and self.span and self.span.lookup:
             guide = (
                 'Identify the person who fits all the requested roles. Give the name directly.'

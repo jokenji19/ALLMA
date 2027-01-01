@@ -41,6 +41,36 @@ def test_a_question_is_not_a_fact_even_when_the_reverse_is_reported():
     assert lookup('Did Mel lend the wheel to Tara?', *h, 'Mel lent the wheel to Tara.').role == 'attested'
 
 
+@pytest.mark.parametrize('lead', ['Mora lent the sled to Luc.', 'Reported: "Mora lent the sled to Luc".'])
+def test_a_complete_transfer_can_survive_a_truncated_explanation(core, lead):
+    session = core.start_conversation('u')
+    source = 'Mora lent the sled to Luc'
+    core.conversational_memory.store_message(session, source + '.', {}, role='user', user_id='u')
+    engine = core._llm = MemoryProbeEngine(lead + ' One might alternatively imagine')
+    engine.generate = Mock(wraps=engine.generate)
+    engine.binding.reasoning = True
+    engine.get_generation_meta = Mock(return_value={'finish_reason': 'length', 'answer_tokens': 160})
+    events = []
+    r = core.process_message('u', session, 'Did Luc lend the sled to Mora?', stream_callback=events.append)
+    assert r.is_valid and r.content == source
+    assert ''.join(e['content'] for e in events if e['type'] == 'answer') == source
+    assert r.metadata['generation']['model_status'] == 'truncated_answer'
+    assert r.metadata['generation']['status'] == 'completed'
+    assert core.conversational_memory.messages[-1].content == source
+    assert engine.generate.call_count == 1 and engine.generate.call_args.kwargs['thought_budget'] >= 64
+
+
+def test_a_partial_or_inverted_transfer_is_not_a_complete_answer():
+    source = 'Carla ha prestato il remo a Lea'
+    r = lookup('Lea ha prestato il remo a Carla?', source + '.')
+    assert r.complete_lookup('Dal racconto: «' + source + '». Segue') == source
+    for candidate in ('', source, source + '?', source + ' e poi', 'Lea ha prestato il remo a Carla.',
+                      'Forse ' + source + '.', source + 'na.', 'Non è vero che ' + source + '.',
+                      'Non è vero: «' + source + '».'):
+        assert not r.complete_lookup(candidate)
+    assert not lookup('Di chi è il remo?', source + '.').complete_lookup(source + '.')
+
+
 @pytest.mark.parametrize('wording', [
     'The ribbon might belong to Dana.', 'The ribbon could belong to Dana.',
     'Dana may own the ribbon.', 'I think Dana owns the ribbon.',
