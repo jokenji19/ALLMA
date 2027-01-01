@@ -264,8 +264,11 @@ class Account:
             earlier = tuple(line for line in reading.reports[:-1]
                             if direct_report(line) and not _CHANGE_OF_VOICE.search(line)
                             and not re.search(r'\b(?:tu|tuo|tua|tuoi|tue|you|your)\b', line, re.I))
+        # A previous "my little ..." is not ownership evidence for every
+        # noun that could follow. Limit carry-over to closed noun phrases.
         owned = tuple(m[0].lower() for line in (*earlier, source) for m in _POSSESSION.finditer(line)
-                      if m[2].islower() and m[2] not in ('sono','sento','hanno','aveva','disse'))
+                      if m[2].islower() and m[2] not in ('sono','sento','hanno','aveva','disse')
+                      and (line == source or not line[m.end():].strip(' .!?,;')))
         states = reported_states(source, english) if reading and reading.intent == 'distinct_feelings' else ()
         return cls(source, owned, english, states, earlier=earlier)
 
@@ -308,8 +311,8 @@ class Account:
             start, end = benefit.span('it' if benefit['it'] else 'en')
             return text[:start] + ('per te' if benefit['it'] else 'for you') + text[end:]
 
-        def owner(m):
-            if m[0].lower() not in self.possessions or not m[2].islower():
+        def owner(m, copied=False):
+            if (not copied and m[0].lower() not in self.possessions) or not m[2].islower():
                 return m[0]
             token = 'your' if m[1].lower() == 'my' else 'tu' + m[1][2:]
             return (token.capitalize() if m[1][0].isupper() else token) + ' ' + m[2]
@@ -322,10 +325,13 @@ class Account:
         # Compare whole event openings *after* normalizing the possessive.
         # A model may correctly say "your" but still claim the action as "I".
         # A question or reaction after the boundary belongs to the generator.
-        for report in (self.source, *self.earlier):
-            if not (event := _personal_event(report, self.english)):
-                continue
-            original = report.rstrip('!.')
+        # A generator can copy several earlier turns before its own
+        # reaction. Only advance through consecutive, complete matches.
+        # Stop on the first new word, including a change in polarity.
+        if self.earlier:
+            text = self._align_history(text, lambda m: owner(m, copied=True))
+        if event := _personal_event(self.source, self.english):
+            original = self.source.rstrip('!.')
             normalized = _POSSESSION.sub(owner, original)
             event = _POSSESSION.sub(owner, event)
             for opening in (original, normalized):
@@ -334,7 +340,7 @@ class Account:
                 lead = _EVENT_LEAD.match(opening).end()
                 for offset in (0, lead) if lead else (0,):
                     claim = opening[offset:]
-                    if (text[:len(claim)].casefold() == claim.casefold() and
+                    if (_plain(text[:len(claim)]) == _plain(claim) and
                             (len(text) == len(claim) or text[len(claim)] in '.!')):
                         reply = event[offset:].rstrip('!.')
                         if offset:
@@ -351,6 +357,30 @@ class Account:
             text = re.sub(pattern, lambda m: m['lead'] + re.sub(
                 r'\bmi\b', lambda p: 'Ti' if p[0][0].isupper() else 'ti', m['claim'], flags=re.I), text, flags=re.I)
         return text
+
+    def _align_history(self, text, owner):
+        parts = []
+        for line in self.earlier:
+            original = line.rstrip('!.')
+            normalized = _POSSESSION.sub(owner, original)
+            claim = original if _plain(text[:len(original)]) == _plain(original) else normalized
+            n = len(claim)
+            if not n or _plain(text[:n]) != _plain(claim) or (text[n:] and text[n] not in '.!'):
+                continue
+            event = _personal_event(line, self.english)
+            if not event and not self.english:
+                # The past auxiliary also occurs after an elided object
+                # ("l'ho") or before a relative clause. Change only that
+                # auxiliary. Never inflect an embedded verb or a new actor.
+                hit = re.fullmatch(
+                    r"((?:quando |poi )?(?:l['’])?)ho ((?:appena )?[a-zà-ÿ]+(?:t[oaie]|s[oaie]|ro) [\w ’'-]+)",
+                    claim, re.I)
+                if hit and not re.search(r"\b(?:io|ho|mi|me|sono|avevo|ero|tu|noi|se|non)\b", hit[2], re.I):
+                    event = hit[1] + ('hai ' if hit[1] else 'Hai ') + hit[2]
+            sep = re.match(r'[.!]?\s*', text[n:])[0]
+            parts.append((_POSSESSION.sub(owner, event).rstrip('.!') if event else text[:n]) + sep)
+            text = text[n + len(sep):]
+        return ''.join(parts) + text
 
     def _reconcile_pair(self, text):
         """Repair only a complete transposition, keeping both generated clauses."""

@@ -23,7 +23,9 @@ def test_fragments_bridge_to_the_narrator_only(lang, lines):
     assert r.reports == lines and r.english == (lang == 'en')
     guide, payload = r.frame()
     assert 'Guido' not in guide + payload
-    assert payload.endswith('\n\n' + lines[-1]) and lines[0] in payload
+    before, live = payload.split('\n\n')
+    assert live.endswith('\n' + lines[-1]) and all(line in before for line in lines[:-1])
+    assert lines[-1] not in before and lines[0] not in live
     assert all(line not in guide for line in lines)
 
 
@@ -47,6 +49,7 @@ def test_no_scope_mixing(key):
 
 def test_articles_do_not_become_a_speaker_or_change_language():
     assert continuing_story('Poi sono andati via.', [row('I lampioni sono spenti.')], 'it') is None
+    assert continuing_story('Then they went home.', [row('I robot si sono spenti.')], 'en') is None
     lines = ('Ho piegato i tovaglioli.', 'Poi li ho messi via.')
     assert not continuing_story(lines[1], [row(lines[0])], 'it').english
 
@@ -129,3 +132,37 @@ def test_recently_completed_event_can_only_be_reoriented_on_a_complete_match():
     a = Account.select(story, end, False)
     assert a.align(start + ' Come stai?') == 'Hai appena ricevuto la lettera. Come stai?'
     assert a.align('Ho appena ricevuto la lettera di Paolo.') == 'Ho appena ricevuto la lettera di Paolo.'
+
+
+def test_multiple_event_echoes_only_change_the_attested_speaker():
+    first = 'Ho portato a mia cugina la tazza che cercava.'
+    second = 'L’ho comprata alla fiera.'
+    latest = 'Lei ha sorriso appena.'
+    r = continuing_story(latest, [row(first), row(second)], 'it')
+    a = Account.select(r, latest, False)
+    reaction = 'È stato difficile trovarla?'
+    assert a.align(f'{first} {second} {reaction}') == (
+        'Hai portato a tua cugina la tazza che cercava. L’hai comprata alla fiera. ' + reaction)
+    for different in ('L’ho comprata alla fiera di Verona.', 'Non l’ho comprata alla fiera.',
+                      '«L’ho comprata alla fiera.»', 'Io invece ho comprato una tazza.'):
+        assert a.align(different) == different
+
+
+def test_no_ownership_inferred_from_an_adjective_or_a_similar_noun():
+    first, last = 'I made my first sculpture.', 'It was made of clay.'
+    r = continuing_story(last, [row(first)], 'en')
+    a = Account.select(r, last, True)
+    assert a.align('My first question is about the clay.') == 'My first question is about the clay.'
+    assert a.align(first) == 'You made your first sculpture.'
+
+
+def test_story_and_explicit_question_keep_the_same_evidence_boundary():
+    from allma_model.utils.dialogue_pragmatics import Reading
+    facts = ('My friend gave me a jar.', 'It had a red lid.')
+    query = 'What do we know about her feelings?'
+    reading = Reading('assessment', 'Answer directly.', facts, True, question=query)
+    instruction, data = reading.frame()
+    before, last = data.split('\n\n')
+    assert all(fact in before and fact not in instruction for fact in facts)
+    assert last.endswith('\n' + query) and query not in before
+    assert query not in instruction

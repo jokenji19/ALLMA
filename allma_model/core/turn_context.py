@@ -68,9 +68,8 @@ class TurnContext:
                 if account.quoted:
                     system += ' ' + account.direction()
                 elif not self.reading and not re.search(r'\d', message) and not view.quoted:
-                    system = ('You are listening to a friend. React to one detail they just shared.'
-                              if english else 'Ascolta chi si confida con te. Reagisci con calore a un dettaglio concreto.')
-                    system += ' ' + account.direction()
+                    from allma_model.utils.dialogue_pragmatics import story_goal
+                    system = story_goal(english)
         # A compact frame replaces the ordinary chat history, including
         # the assistant identity. Restore the listener role explicitly.
         # Names and quotes stay in the user channel, never in the role.

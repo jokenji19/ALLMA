@@ -161,19 +161,25 @@ class Reading:
         return None
 
     def frame(self, preferences=None):
-        if self.intent == 'assessment':
-            # A request to interpret a story is different from a request
-            # to analyse it line by line. Keep the question separate.
-            return self.direction, ' '.join(self.reports) + '\n\n' + self.question
-        if self.intent == 'personal_story':
+        if self.intent in ('personal_story', 'assessment'):
             # Keep the actual wording, but separate the narrator's earlier
             # turns from the live message. A transcript invites continuation
             # in the first person and makes the old topic look current.
             # This payload is a *user* turn. "You said" here would
             # attribute all earlier first-person reports to the assistant.
-            earlier = '\n'.join(self.reports[:-1])
-            payload = f'{earlier}\n\n{self.reports[-1]}' if earlier else self.reports[-1]
-            return self.direction, payload
+            earlier = '\n'.join(self.reports if self.question else self.reports[:-1])
+            latest = self.question or self.reports[-1]
+            if self.question or len(self.reports) > 2:
+                # With several lines, a blank line alone can look like
+                # another paragraph of prose to continue. Mark which turn
+                # is live, in the same data channel as the earlier turns.
+                prior, current = (('Earlier messages', 'Latest message') if self.english
+                                  else ('Messaggi precedenti', 'Ultimo messaggio'))
+                if self.question:
+                    current = 'Question' if self.english else 'Domanda'
+                earlier = f'{prior}\n{earlier}'
+                latest = f'{current}\n{latest}'
+            return self.direction, f'{earlier}\n\n{latest}' if earlier else latest
         style = ('Reply naturally in English to the person telling you this. Stay with their account.'
                  if self.english else
                  'Rispondi in italiano a chi ti scrive. Dagli del tu e resta sui fatti.')
@@ -436,7 +442,7 @@ _STORY_TASK = re.compile(
     r"search|show me|save|book me|order|send|open|call|find|remind|schedule)\b", re.I)
 _NARRATOR = re.compile(
     r"\b(?:io|ho|mi|mi[oae]|miei|abbiamo|nostr[oaie]|my|me|we|our|us)\b", re.I)
-_RELATION = re.compile(r"^(?:mi[oaie]|miei|my|our) [\w’'-]+ (?:ha|è|[a-z]+ed)\b", re.I)
+_RELATION = re.compile(r"^(?:mi[oae]|miei|my|our) [\w’'-]+ (?:ha|è|[a-z]+ed)\b", re.I)
 _SELF_START = re.compile(r'^(?:(?:io )?ho|i) ', re.I)
 _BACK_REFERENCE = re.compile(
     r"\b(?:lui|lei|loro|quest[oa]|quell[oa]|it|her|him|he|she|they|them|that|this)\b", re.I)
@@ -449,7 +455,7 @@ def _english_story(line):
     # Short fragments often have no reliable language tag. In particular
     # neither Italian "i" nor the clitic in "l'ho" is an English subject.
     return bool(_EN_STORY.search(line.lower()) or
-                re.match(r"^i (?:[a-z]+ed|[a-z]+t|[a-z]+k|[a-z]+w|am|made|got|had)\b", line, re.I))
+                re.match(r"^i (?:[a-z]+ed|am|made|got|had|think|saw|met|sent|bought|went)\b", line, re.I))
 
 
 def continuing_story(message, history, language, *, standalone=False):
@@ -514,14 +520,15 @@ def continuing_story(message, history, language, *, standalone=False):
         reports.pop()
     if len(reports) == 1 and not start:
         return None
-    direction = (
-        'A friend is telling you a story. Reply in English about the specific detail they just added. '
-        'You were not there. Avoid retelling or guessing.'
-        if english else
-        'Un amico ti racconta qualcosa. Rispondi in italiano al dettaglio aggiunto nell’ultima frase. '
-        'Non eri presente. Dai del tu senza ripetere né inventare.'
-    )
-    return Reading('personal_story', direction, tuple(reversed(reports)), english)
+    return Reading('personal_story', story_goal(english), tuple(reversed(reports)), english)
+
+
+def story_goal(english):
+    """Describe the listening task without inventing a relationship or event."""
+    return ('Reply naturally in English to the user’s latest message. Address them as you. '
+            'Respond to what’s new without retelling the story or assuming facts.' if english else
+            'Rispondi in italiano all’ultimo messaggio di chi ti scrive. Dai del tu. '
+            'Reagisci a ciò che cambia, senza riassumere o inventare.')
 
 
 def interpret(message, history, thread, focus, relational, language=None, *, emotions=None):
@@ -589,8 +596,10 @@ def interpret(message, history, thread, focus, relational, language=None, *, emo
             direction = ('Only an intention was reported. The outcome is unknown. Explain this briefly without choosing anyone.'
                          if english else 'Conosci solo l’intenzione. L’esito è ignoto. Chiariscilo in breve senza scegliere una persona.')
         else:
-            direction = ('Briefly answer the person who told you this. Ground your reply in one observation. Keep guesses tentative.'
-                         if english else 'Rispondi in breve dando del tu. Parti da un dettaglio osservato e lascia in dubbio ciò che è incerto.')
+            direction = ('Answer the user’s question directly. Use only what they told you. '
+                         'Distinguish observations from guesses about others.' if english else
+                         'Rispondi alla domanda dando del tu. Usa solo ciò che ti ha raccontato chi scrive. '
+                         'Distingui i fatti dalle ipotesi sulle altre persone.')
         return Reading('assessment', direction, reports, english, question=text)
     if (focus == 'story' and not meaning and not _BOUNDARY.search(text)
             and _single_intention((text,))):
